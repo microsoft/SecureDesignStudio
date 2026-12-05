@@ -88,6 +88,20 @@ already fixed on `main`: Vite 8.3.5 (#22) and `@azure/identity` 4.14.1 (#24).
 
 ### Build and test
 
+- `npm ci` works again on networks that allow only the public npm registry
+  or an internal mirror (#67). Two lockfile entries, `@azure/msal-browser`
+  5.27.0 and `@azure/msal-common` 16.15.0, downloaded from a Microsoft Azure
+  DevOps feed that npm never redirects to the configured registry, so
+  installs timed out where that host is blocked. They now resolve from the public npm registry, as do their source links in
+  About's dependency notices; the integrity hashes are unchanged. Installs
+  through an organization's own registry or mirror keep using it: npm sends
+  public-registry URLs to the configured registry. New
+  [registry guide](docs/advanced-configuration.md#choose-the-npm-package-registry):
+  the public npm registry by default, or an organization's own, and the launchers
+  name that setting when an install fails. `npm run check:lockfiles` runs in
+  CI before the install and fails when a lockfile or notice points anywhere
+  but `https://registry.npmjs.org/`; `npm run fix:lockfiles` rewrites feed
+  URLs back after a dependency change.
 - Runtime tests build file paths with `path.join`, so the suite passes on
   macOS and Linux. Before, 14 tests failed there on Windows-style paths.
 - New GitHub Actions workflow (`.github/workflows/ci.yml`) on Windows x64,

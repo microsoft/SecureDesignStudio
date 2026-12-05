@@ -10,6 +10,10 @@ or library configuration:
   root license into built/exported HTML.
 - `configure-local-ai.mjs`: setup for the separately selected local AI workflow.
 - `launcher-common.ps1`: shared Windows launcher prerequisite checks.
+- `check-lockfile-registry.mjs`: fails when `package-lock.json` or
+  `api/package-lock.json` resolves a package from anywhere but the public npm
+  registry (`npm run check:lockfiles`, also run by CI); `npm run
+  fix:lockfiles` rewrites private-feed tarball URLs to public ones.
 - `launch.mjs`: cross-platform launcher behind `npm run start`/`start:ai` and
   the POSIX `start-securedesignstudio*.sh` wrappers.
 

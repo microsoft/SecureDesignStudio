@@ -59,6 +59,11 @@ jobs:
             package-lock.json
             api/package-lock.json
 
+      # Before installing: a lockfile resolved through a private feed makes
+      # `npm ci` time out everywhere outside that network (#67).
+      - name: Lockfiles use the public npm registry
+        run: npm run check:lockfiles
+
       # Install scripts stay disabled. The only dependency with one is the
       # optional macOS `fsevents`; Vite falls back to polling without it.
       - name: Install (app)

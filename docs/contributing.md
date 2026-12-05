@@ -78,6 +78,17 @@ and test evidence outside commits. Inspect `git diff --check` and the complete
 diff. Keep the application versions in `package.json` and both root lockfile
 fields synchronized; use `npm version <version> --no-git-tag-version
 --ignore-scripts` only for an intended version change, not every build.
+
+Both lockfiles must resolve every package from `https://registry.npmjs.org/`;
+a lockfile written through another feed saves that feed's URLs, which npm
+never redirects. `npm ci` then goes straight to that host: it times out on
+networks that allow only npmjs or an internal mirror, and elsewhere it
+bypasses the organization's registry. This does not force anyone onto the internet: npm sends
+public-registry URLs to the registry you configure (`npm config get
+registry`), so an internal feed or mirror keeps serving your installs. If you
+install through a feed, run `npm run fix:lockfiles` after changing
+dependencies, then `npm ci` and `npm run check:lockfiles` before committing.
+The fix changes URLs only; the integrity hashes still pin every tarball.
 Release maintainers review version intent and approval separately from builds.
 
 No build or test command authorizes deployment, repository publication,

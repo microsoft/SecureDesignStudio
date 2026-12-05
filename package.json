@@ -29,7 +29,9 @@
     "test:ado:local": "node --test tests/browser/ado-local.test.mjs",
     "test:authentication:production": "node --test tests/browser/authentication-production.test.mjs",
     "test:assistant:production": "node --test tests/browser/assistant-production.test.mjs",
-    "test:authentication": "npm run test:runtime"
+    "test:authentication": "npm run test:runtime",
+    "check:lockfiles": "node scripts/check-lockfile-registry.mjs",
+    "fix:lockfiles": "node scripts/check-lockfile-registry.mjs --fix"
   },
   "dependencies": {
     "@azure/msal-browser": "5.27.0",

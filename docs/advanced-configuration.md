@@ -700,6 +700,7 @@ the resulting model edits are shared with the room.
 |---|---|
 | Port 5173 is occupied | The launcher reports how to inspect its owner: `Get-NetTCPConnection -LocalPort 5173 -State Listen` on Windows, `lsof -nP -iTCP:5173 -sTCP:LISTEN` on macOS, or `ss -ltnp 'sport = :5173'` on Linux. Stop only your own server; coordinate with other owners. |
 | Public clone fails | Check `https://github.com/microsoft/SecureDesignStudio.git`, network/proxy access, and your organization's GitHub controls. This public repository needs no private-repository access; Azure credentials are unrelated. |
+| Dependency install times out or is blocked | Check network/proxy access to the npm registry. Check which registry npm uses, and switch between the public registry and your organization's one, in [Choose the npm package registry](#choose-the-npm-package-registry). |
 | Node version error | Install Node 24 LTS, reopen the terminal, and check `node --version`. |
 | PowerShell script blocked | Use `npm.cmd start` instead of a `.ps1` launcher or `npm.ps1`. No execution-policy change is needed. Follow your organization's software policy. |
 | AI missing or failing | Check your chosen provider's setup. For Azure on Windows, use `.\Start-SecureDesignStudio-WithAI.ps1 -VerifyEndpoint`; on macOS/Linux, use the shell setup under [optional AI startup](user-guide.md#start-with-the-optional-ai-assistant). See [Bring your own AI](bring-your-own-ai.md). |
@@ -723,6 +724,58 @@ the resulting model edits are shared with the room.
 | Diagram zoom out / in / reset / fit | `-` / `+` or `=` / `0` / `F`, with canvas focus and no Ctrl modifier |
 | Finish / cancel an inline title edit | Ctrl+Enter / Escape |
 | Navigate menus or inspector tabs | Arrow keys, Home, End; Enter activates, Escape closes |
+
+### Choose the npm package registry
+
+`npm start` and `npm ci` install the exact versions in `package-lock.json`.
+Every package is checked against the lockfile's integrity hash, whichever
+registry serves it. Check which registry npm uses with:
+
+```sh
+npm config get registry
+```
+
+#### Public npm registry (default)
+
+No setup is needed. With npm's default setting, `https://registry.npmjs.org/`,
+packages come from the public npm registry; you need network access to it,
+directly or through your proxy. If you set a different registry earlier and
+want the public one again, remove that setting, or use the public registry
+for a single install:
+
+```sh
+npm config delete registry
+npm ci --registry https://registry.npmjs.org/
+```
+
+#### Your organization's package registry
+
+Many organizations install npm packages only from an internal registry or
+mirror (for example Azure Artifacts, JFrog Artifactory, Sonatype Nexus or
+GitHub Packages) to limit supply-chain exposure. SecureDesignStudio works with
+that setup without any change to the repository:
+
+1. Point npm at your registry once, at user level, so the setting stays out
+   of the repository:
+
+   ```sh
+   npm config set registry https://<your-registry>/
+   npm config get registry
+   ```
+
+   Use the sign-in your registry documents (often a credential helper or a
+   token in your user `~/.npmrc`). Never commit a `.npmrc` that holds a token.
+2. Run `npm start` (or `npm ci`) as usual.
+
+The lockfiles save public registry URLs (`https://registry.npmjs.org/...`).
+npm sends those to your configured registry instead (its default
+`replace-registry-host=npmjs`), so installs never reach the public registry.
+Every package is still checked against the lockfile's integrity hash, so your
+registry must serve the same tarballs as the public one, which a mirror or
+upstream proxy of npmjs does. If a version is missing from your registry, ask
+its owners to add it; do not edit `package-lock.json`. Contributors who change
+dependencies behind a registry follow the
+[lockfile rule in the contributor guide](contributing.md).
 
 ### Arrange the diagram with Optimize
 

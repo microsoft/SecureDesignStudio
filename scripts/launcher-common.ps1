@@ -563,6 +563,7 @@ function Install-ProjectDependencies {
             "",
             "Common causes:",
             "  * No network access, or a proxy blocking the npm registry.",
+            "  * npm uses a registry your network can't reach: check 'npm config get registry' (public: https://registry.npmjs.org/).",
             "  * package-lock.json out of sync after editing package.json.",
             "",
             "If the lockfile is out of sync, run this once:",

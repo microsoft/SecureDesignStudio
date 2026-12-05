@@ -78,7 +78,10 @@ npm start
 `npm start` runs the cross-platform prerequisite-checking launcher
 `scripts/launch.mjs`. It installs dependencies with `npm ci` on first run,
 repairs missing or incompatible direct dependencies after updates, and starts
-the app. Initial installation needs internet access. Alternative wrappers
+the app. Initial installation needs access to the public npm registry (the
+default) or to your organization's own package registry; see
+[Choose the npm package registry](advanced-configuration.md#choose-the-npm-package-registry).
+Alternative wrappers
 from the repository root are `.\Start-SecureDesignStudio.ps1` on Windows
 and `./start-securedesignstudio.sh` on macOS/Linux.
 
