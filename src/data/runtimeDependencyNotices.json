@@ -1379,13 +1379,13 @@
     },
     {
       "name": "ws",
-      "version": "8.21.0",
+      "version": "8.23.1",
       "license": "MIT",
       "scopes": [
         "Frontend"
       ],
-      "sourceUrl": "https://registry.npmjs.org/ws/-/ws-8.21.0.tgz",
-      "integrity": "sha512-Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g==",
+      "sourceUrl": "https://registry.npmjs.org/ws/-/ws-8.23.1.tgz",
+      "integrity": "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==",
       "notices": [
         {
           "file": "LICENSE",

@@ -12,6 +12,19 @@ already fixed on `main`: Vite 8.3.5 (#22) and `@azure/identity` 4.14.1 (#24).
 
 ### Security
 
+- **Dependency advisories from December 2026 fixed.** `ws` 8.23.1 (was
+  8.21.0), used by the collaboration client, fixes a high-severity memory
+  exhaustion through unbounded automatic pong responses
+  ([GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)).
+  `cross-spawn` 7.1.2 (was 7.0.6), used by the `cross-env` build tool, fixes
+  command and argument injection when spawning on Windows (one critical,
+  two high)
+  ([GHSA-w3gc-668g-rf8f](https://github.com/advisories/GHSA-w3gc-668g-rf8f),
+  [GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m),
+  [GHSA-m6qr-m48x-3xhh](https://github.com/advisories/GHSA-m6qr-m48x-3xhh)).
+  Both stay within the ranges their parent packages declare, so only the
+  lockfile and the `ws` notice change. CI's `npm audit` step had started
+  failing on every branch.
 - **Exported review report: stored XSS fixed.** A work-item link such as
   `java<TAB>script:…` got past the scheme denylist and became a live
   `javascript:` link in the exported HTML review report. The report now links
