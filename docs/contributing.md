@@ -111,12 +111,15 @@ other release clearances are not implied by those component notices.
 ## Contributor Acknowledgment
 
 Thank you to our contributors
-- Jeffrey Raj (MSFT)
-- Rajesh Bhagat (MSFT)
-- Wael AbuSeada (MSFT)
-- Krishnan Shankar (MSFT)
-- Aman Khabanda (MSFT)
-- Abhinav Chawla (MSFT)
-- Scott Gorlick ([@scottgorlick](https://github.com/scottgorlick))
-- Rosomak ([@rosomak-sh](https://github.com/rosomak-sh)) - runtime, security and build-tooling contributions
-- Christopher Jeffords ([@CMJ-CSRM-Pros](https://github.com/CMJ-CSRM-Pros)) - architecture, use cases and breach-simulation documentation
+- Jeffrey Raj
+- Rajesh Bhagat
+- Wael AbuSeada
+- Krishnan Shankar
+- Aman Khabanda
+- Abhinav Chawla
+- Scott Gorlick
+- Rosomak
+- Christopher Jeffords
+- Aniket Malatpure
+- Vijay Vijay-Chegu
+- Hrishav Sapkota
