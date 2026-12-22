@@ -51,6 +51,11 @@ export interface DesignTurn {
   text: string;
 }
 
+export interface AnalysisNotes {
+  openQuestions?: string[];
+  coverageNotes?: string[];
+}
+
 export interface DesignCatalogChoices {
   nodeTypes: string[];
   authentication: string[];
@@ -204,6 +209,14 @@ function list<T>(value: unknown, limit: number, parse: (entry: unknown) => T): T
     throw new Error("AI design contains a missing or oversized list. Ask for a smaller change.");
   }
   return value.map(parse);
+}
+
+export function parseAnalysisNotes(value: Record<string, unknown>): AnalysisNotes {
+  const notes: AnalysisNotes = {};
+  for (const key of ["openQuestions", "coverageNotes"] as const) {
+    if (value[key] !== undefined) notes[key] = list(value[key], 100, item => text(item, 2_000));
+  }
+  return notes;
 }
 
 function ids(value: unknown, limit = 100): string[] {

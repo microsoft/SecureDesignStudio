@@ -6,13 +6,14 @@
 const OVERALL_TIMEOUT_MS = 14_000;
 const provider = process.argv[2] === "--provider" ? process.argv[3] : undefined;
 const includeDiagnostics = process.argv[4] === "--diagnostics";
-if (!["claude", "codex", "openai-compatible"].includes(provider) ||
+if (!["claude", "codex", "openai-compatible", "githubcopilot"].includes(provider) ||
     (process.argv.length !== 4 && !(process.argv.length === 5 && includeDiagnostics))) {
-  process.stderr.write("Usage: node scripts/ai-provider-preflight.mjs --provider claude|codex|openai-compatible [--diagnostics]\n");
+  process.stderr.write("Usage: node scripts/ai-provider-preflight.mjs --provider claude|codex|openai-compatible|githubcopilot [--diagnostics]\n");
   process.exit(2);
 }
 const label = provider === "claude" ? "Claude Code subscription" :
-  provider === "codex" ? "ChatGPT Codex CLI" : "OpenAI-compatible / self-hosted";
+  provider === "codex" ? "ChatGPT Codex CLI" :
+  provider === "githubcopilot" ? "GitHub Copilot" : "OpenAI-compatible / self-hosted";
 let finished = false;
 let timeout;
 const diagnostics = [];

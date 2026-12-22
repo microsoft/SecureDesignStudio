@@ -313,7 +313,10 @@ See [Bring your own AI](bring-your-own-ai.md) and
 
 Select a finding heading or **Focus** to center a referenced object.
 Pin the inspector if you want to keep the findings visible while navigating.
-**Go to AI findings** scrolls past setup controls to the results.
+In the [analysis snapshot](user-guide.md#read-the-analysis-snapshot),
+**View finding** opens an action's exact record. **Review findings** opens
+the combined Findings list. Choose **Show all actions** to see every open
+recommendation from the saved AI review without another inference request.
 Missing objects are shown as unavailable.
 
 Use **Resolve** to record your review decision, **Reopen** to revisit it,
@@ -933,7 +936,7 @@ components without a suitable service type, with `dfdRole` set independently.
 IDs are still rejected atomically rather than coerced to unrelated services.
 
 Authoring accepts at most 12 history messages, a 4,000-character prompt
-and a 500,000-byte request. Threat Model Designer treats that request as one
+and a 500,000-byte request. Design with AI treats that request as one
 **ask, then response** exchange when its library is large: the planning call
 sends compact node, protocol and authentication indexes (no card bodies) and the
 design call sends the selected and already-used cards (planning selects at
@@ -1205,8 +1208,9 @@ against source or deployment facts: this is not a live vulnerability database
 lookup or security certification.
 
 Completed AI findings and their analysis snapshot are saved model data, including
-unaccepted findings, Active/Resolved status, classification and accepted-state
-feedback. Native files, autosave, standalone HTML and current collaboration peers
+unaccepted findings, Active/Resolved status, classification, accepted-state
+feedback, scope counts, open questions and coverage notes.
+Native files, autosave, standalone HTML and current collaboration peers
 retain them. Resolve/Reopen and confirmed Delete are undoable. **Create issue**
 and **Create work item** make separate saved copies; deleting a finding never
 deletes those copies. A new AI analysis replaces the saved review and can be

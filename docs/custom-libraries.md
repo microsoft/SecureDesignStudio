@@ -297,7 +297,7 @@ Both consumers use the same effective-guidance resolver and send exact type
 IDs, content, revision, edit date, source URLs and saved/available/core origin.
 Design Assistant sends guidance only for included interiors in the selected
 scenario, with explicit node bindings; endpoint-only nodes supply crossing
-identity, never permission to review their interiors. Threat Model Designer
+identity, never permission to review their interiors. Design with AI
 also includes complete guidance for available proposed type choices, once per
 type; it does not copy every unused definition into the saved document.
 It marks existing nodes as interior/endpoint-only and omits endpoint interior
@@ -324,7 +324,7 @@ accepted by a target. Cards are not copied into a diagram unless the method is
 referenced or edited there. Contributed cards are public reference text you
 provide; do not place secrets, tenant-specific data or unreleased details in
 them. Design Assistant sends cards only for methods in use on reviewed flows;
-Threat Model Designer sends cards for every selectable method when the complete
+Design with AI sends cards for every selectable method when the complete
 request fits in one call, otherwise the in-use and planner-selected cards. Node, protocol and
 authentication cards share the one 384,000-byte guidance budget; an
 authentication card adds to it rather than receiving a separate allowance, and

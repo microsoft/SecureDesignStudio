@@ -1,13 +1,18 @@
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
-import type { AiProviderId, AiProviderStatus } from "../../shared/aiProviders";
+import type { AiAnalysisModel, AiProviderId, AiProviderStatus } from "../../shared/aiProviders";
 
 const MAX_OUTPUT_BYTES = 1_000_000;
 const READINESS_TIMEOUT_MS = 1_500;
 const REGISTRY_TIMEOUT_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 80_000;
+const COPILOT_START_TIMEOUT_MS = 8_000;
+const COPILOT_MODELS_TIMEOUT_MS = 4_000;
+const COPILOT_STOP_TIMEOUT_MS = 3_000;
+const COPILOT_FORCE_STOP_TIMEOUT_MS = 1_000;
 let active = false;
 
 // Plain fields keep this module loadable by Node's type stripping (launcher preflight).
@@ -163,6 +168,81 @@ async function protectedRoot(): Promise<string> {
 }
 
 type ProviderDiagnostic = (stage: string, message: string) => void;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function copilotFailureHint(error: unknown): string {
+  const details = isRecord(error) && isRecord(error.data) ? error.data : undefined;
+  const status = details?.statusCode;
+  const type = details?.errorType;
+  const message = isRecord(error) && typeof error.message === "string" ? error.message : "";
+  const category = classifyCliError(message);
+  if (status === 401 || type === "authentication" || category === "authentication") {
+    return "Check that the configured GitHub credential is valid for your Copilot account.";
+  }
+  if (status === 403 || type === "authorization" || type === "policy" || /\b(?:403|forbidden)\b/i.test(message)) {
+    return "GitHub denied access. Check whether Copilot CLI and its model are allowed for your account or organization.";
+  }
+  if (status === 429 || type === "quota" || type === "rate_limit" || category === "usage/rate-limit") {
+    return "Check your Copilot usage limits and try again later.";
+  }
+  if (type === "context_limit") return "Reduce the diagram context and try again.";
+  if (category === "structured-output/schema" || details?.providerErrorCode === "invalid_json_schema") {
+    // Same text as COPILOT_STRUCTURED_OUTPUT_HINT, which the browser matches to offer a retry.
+    // This module is compiled standalone, so it cannot import values from shared/.
+    return "The model route could not return the required structured output. Choose a different GitHub Copilot model from Model above the AI Assistant tabs, then retry.";
+  }
+  if (category === "model availability") return "Check model availability for your Copilot account.";
+  if (category === "network/stream") return "Check network access to GitHub Copilot and try again.";
+  return "Restart with -DebugAI for sanitized diagnostics.";
+}
+
+async function copilotStage<T>(
+  stage: string, operation: () => Promise<T>, timeoutMs: number, diagnostic?: ProviderDiagnostic,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutMessage = `GitHub Copilot ${stage} timed out.`;
+  diagnostic?.("githubcopilot", `${stage} started`);
+  try {
+    return await Promise.race([
+      operation(),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new LocalProviderError(504, timeoutMessage)), timeoutMs);
+      }),
+    ]);
+  } catch (error) {
+    const failure = error instanceof LocalProviderError ? error :
+      isRecord(error) && typeof error.message === "string" && /^Timeout after \d+ms waiting for /.test(error.message)
+        ? new LocalProviderError(504, timeoutMessage)
+        : new LocalProviderError(502, `GitHub Copilot ${stage} failed. ${copilotFailureHint(error)} No fallback was attempted.`);
+    diagnostic?.("githubcopilot", failure.message);
+    throw failure;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+interface GitHubCopilotSession {
+  on(event: string, handler: () => void): void;
+  sendAndWait(
+    request: { prompt: string; responseSchema: Record<string, unknown> }, timeoutMs: number,
+  ): Promise<{ data?: { content?: unknown } } | undefined>;
+}
+
+interface GitHubCopilotClient {
+  start(): Promise<void>;
+  stop(): Promise<Error[]>;
+  forceStop(): Promise<void>;
+  getAuthStatus(): Promise<{ isAuthenticated: boolean; authType?: string }>;
+  listModels(): Promise<Array<AiAnalysisModel & { policy?: { state: string } }>>;
+  createSession(config: Record<string, unknown>): Promise<GitHubCopilotSession>;
+}
+
+interface GitHubCopilotSdk {
+  CopilotClient: new (options: Record<string, unknown>) => GitHubCopilotClient;
+}
 
 export async function resolveLocalExecutable(
   provider: "claude" | "codex", diagnostic?: ProviderDiagnostic,
@@ -509,14 +589,14 @@ export function openAiCompatibleConfiguration(): { url: string; model: string; k
   return { url: base.toString(), model, key };
 }
 
-async function runOpenAiCompatible(system: string, prompt: string, schema: unknown): Promise<string> {
+async function runOpenAiCompatible(system: string, prompt: string, schema: unknown, requestLimit = 500_000): Promise<string> {
   const { url, model, key } = openAiCompatibleConfiguration();
   const body = JSON.stringify({
     model, instructions: system, input: prompt, store: false, stream: false,
     tools: [], tool_choice: "none", max_output_tokens: 16_000,
     text: { format: { type: "json_schema", name: "sds_response", strict: true, schema } },
   });
-  if (Buffer.byteLength(body) > 500_000) {
+  if (Buffer.byteLength(body) > requestLimit) {
     throw new LocalProviderError(413, "The structured AI request exceeds its request limit. Select a smaller scope.");
   }
   try {
@@ -574,7 +654,120 @@ async function runOpenAiCompatible(system: string, prompt: string, schema: unkno
   }
 }
 
-export async function localProviderStatus(id: Exclude<AiProviderId, "azure">, diagnostic?: ProviderDiagnostic): Promise<AiProviderStatus> {
+function githubCopilotToken(): string {
+  if (process.env.SDS_LOCAL_AI !== "1") {
+    throw new LocalProviderError(403, "GitHub Copilot is available only through the explicit local AI workflow.");
+  }
+  const token = process.env.SDS_GITHUB_TOKEN;
+  if (!token || token.length > 16_384 || /[\x00-\x20\x7f]/.test(token)) {
+    throw new LocalProviderError(503, "GitHub Copilot requires SDS_GITHUB_TOKEN from GitHub CLI authentication or a supported GitHub token.");
+  }
+  if (token.startsWith("ghp_")) {
+    throw new LocalProviderError(503, "GitHub Copilot does not accept classic GitHub personal access tokens. Use `gh auth login` and restart SDS.");
+  }
+  return token;
+}
+
+async function withGitHubCopilotClient<T>(
+  cwd: string, work: (client: GitHubCopilotClient) => Promise<T>, diagnostic?: ProviderDiagnostic,
+): Promise<T> {
+  const token = githubCopilotToken();
+  let CopilotClient: GitHubCopilotSdk["CopilotClient"];
+  try {
+    const root = await protectedRoot();
+    const loadRootDependency = createRequire(join(root, "package.json"));
+    ({ CopilotClient } = loadRootDependency("@github/copilot-sdk") as GitHubCopilotSdk);
+  } catch {
+    throw new LocalProviderError(503, "The GitHub Copilot SDK is unavailable. Restore the root app dependencies with npm ci.");
+  }
+  const baseDirectory = join(dirname(cwd), "copilot-home");
+  await fs.mkdir(baseDirectory, { mode: 0o700 });
+  const client = new CopilotClient({
+    mode: "empty", baseDirectory, workingDirectory: cwd,
+    env: childEnvironment(), gitHubToken: token, useLoggedInUser: false, logLevel: "none",
+  });
+  let completed = false;
+  try {
+    await copilotStage("runtime startup", () => client.start(), COPILOT_START_TIMEOUT_MS, diagnostic);
+    const result = await work(client);
+    completed = true;
+    return result;
+  } finally {
+    try {
+      await copilotStage("runtime shutdown", async () => {
+        if ((await client.stop()).length) {
+          throw new LocalProviderError(502, "GitHub Copilot runtime shutdown reported cleanup errors.");
+        }
+      }, COPILOT_STOP_TIMEOUT_MS, diagnostic);
+    } catch (error) {
+      try {
+        await copilotStage("forced runtime shutdown", () => client.forceStop(), COPILOT_FORCE_STOP_TIMEOUT_MS, diagnostic);
+      } catch (forceError) {
+        if (completed) throw forceError;
+      }
+      if (completed) throw error;
+    }
+  }
+}
+
+async function githubCopilotModels(client: GitHubCopilotClient, diagnostic?: ProviderDiagnostic): Promise<AiAnalysisModel[]> {
+  return copilotStage("model discovery", async () => {
+    const models = new Map<string, AiAnalysisModel>();
+    for (const { id, name, policy } of await client.listModels()) {
+      if (id === "auto" || policy?.state === "disabled") continue;
+      if (typeof id !== "string" || !id.trim() || id.length > 128 ||
+          typeof name !== "string" || !name.trim() || name.length > 160) {
+        throw new LocalProviderError(502, "GitHub Copilot returned an invalid model list. Refresh providers and try again.");
+      }
+      models.set(id, { id, name });
+    }
+    return [...models.values()];
+  }, COPILOT_MODELS_TIMEOUT_MS, diagnostic);
+}
+
+async function runGitHubCopilot(
+  system: string, prompt: string, schema: unknown, cwd: string, timeoutMs: number, diagnostic?: ProviderDiagnostic, modelId?: string,
+): Promise<string> {
+  if (!isRecord(schema)) {
+    throw new LocalProviderError(400, "GitHub Copilot requires a JSON object response schema.");
+  }
+  const deadline = Date.now() + timeoutMs;
+  return withGitHubCopilotClient(cwd, async client => {
+    if (modelId !== undefined && !(await githubCopilotModels(client, diagnostic)).some(model => model.id === modelId)) {
+      throw new LocalProviderError(400, "The selected GitHub Copilot model is unavailable. Refresh providers and choose another model.");
+    }
+    const systemPrompt = `${system}\n\nThis is a tool-free structured-response request. Use only the supplied model context. Do not run commands, read or modify files, browse, call tools, or delegate work. Return the requested JSON directly; describe missing evidence without attempting to retrieve it.`;
+    const session = await copilotStage("session creation", () => client.createSession({
+      ...(modelId !== undefined ? { model: modelId, allowedModels: [modelId] } : {}),
+      availableTools: [], mcpServers: {}, customAgents: [], includedBuiltinAgents: [],
+      enableConfigDiscovery: false, skipCustomInstructions: true, enableSkills: false,
+      enableExperimentalMode: false, requestExtensions: false, requestCanvasRenderer: false,
+      workingDirectory: cwd, systemMessage: { mode: "replace", content: systemPrompt },
+      onPermissionRequest: () => ({ kind: "denied-no-approval-rule-and-could-not-request-from-user" }),
+      hooks: { onPreToolUse: () => ({ permissionDecision: "deny" }) },
+    }), Math.max(1, deadline - Date.now()), diagnostic);
+    let toolAttempted = false;
+    session.on("tool.execution_start", () => { toolAttempted = true; });
+    const remainingTimeout = Math.max(1, deadline - Date.now());
+    const response = await copilotStage("structured request",
+      () => session.sendAndWait({ prompt, responseSchema: schema }, remainingTimeout), remainingTimeout, diagnostic);
+    if (toolAttempted) {
+      throw new LocalProviderError(502, "GitHub Copilot attempted a tool action. The response was discarded; no fallback was attempted.");
+    }
+    const content = response?.data?.content;
+    if (typeof content !== "string" || !content.trim()) {
+      throw new LocalProviderError(502, "GitHub Copilot did not return a complete structured response.");
+    }
+    if (Buffer.byteLength(content) > MAX_OUTPUT_BYTES) {
+      throw new LocalProviderError(502, "The GitHub Copilot response exceeded its output limit.");
+    }
+    return content;
+  }, diagnostic);
+}
+
+export async function localProviderStatus(
+  id: Exclude<AiProviderId, "azure">, diagnostic?: ProviderDiagnostic, includeModels = false,
+): Promise<AiProviderStatus> {
   if (id === "openai-compatible") {
     try {
       openAiCompatibleConfiguration();
@@ -584,6 +777,36 @@ export async function localProviderStatus(id: Exclude<AiProviderId, "azure">, di
       return { id, label: "OpenAI-compatible / self-hosted", available: false,
         message: error instanceof LocalProviderError ? error.message : "Endpoint configuration could not be validated." };
     }
+  }
+  if (id === "githubcopilot") {
+    const label = "GitHub Copilot";
+    if (active) return { id, label, available: false, message: "A local AI request is already running." };
+    active = true;
+    try {
+      const models = await withWorkspace(cwd => withGitHubCopilotClient(cwd, async client => {
+        diagnostic?.("authentication", "Checking GitHub Copilot authentication without sending an inference request.");
+        const status = await copilotStage("authentication check", () => client.getAuthStatus(),
+          READINESS_TIMEOUT_MS, diagnostic);
+        if (!status.isAuthenticated) {
+          throw new LocalProviderError(503, "GitHub Copilot authentication could not be verified. Run `gh auth login` or configure SDS_GITHUB_TOKEN.");
+        }
+        diagnostic?.("authentication", `Authenticated via ${status.authType ?? "supported GitHub credential"}.`);
+        if (includeModels) {
+          try { return await githubCopilotModels(client, diagnostic); }
+          catch (error) {
+            if (!(error instanceof LocalProviderError)) throw error;
+            return undefined;
+          }
+        }
+      }, diagnostic));
+      return { id, label, available: true, ...(models ? { models } : {}),
+        message: includeModels && !models
+          ? "Signed in, but model discovery failed. Use Refresh providers to retry or choose GitHub Copilot default."
+          : "GitHub Copilot authentication is ready. Model access and quota are checked when requested." };
+    } catch (error) {
+      return { id, label, available: false, message: error instanceof LocalProviderError
+        ? error.message : "GitHub Copilot readiness could not be verified." };
+    } finally { active = false; }
   }
   const label = id === "claude" ? "Claude Code subscription" : "ChatGPT Codex CLI";
   if (active) return { id, label, available: false, message: "A local AI request is already running." };
@@ -599,13 +822,17 @@ export async function localProviderStatus(id: Exclude<AiProviderId, "azure">, di
 
 export async function runLocalProvider(
   provider: Exclude<AiProviderId, "azure">, system: string, prompt: string, schema: unknown,
-  diagnostic?: ProviderDiagnostic,
+  diagnostic?: ProviderDiagnostic, modelId?: string, compatibleRequestLimit?: number,
 ): Promise<string> {
   if (active) throw new LocalProviderError(429, "A local AI request is already running. Try again after it finishes.");
   active = true;
   const deadline = Date.now() + REQUEST_TIMEOUT_MS;
   try {
-    if (provider === "openai-compatible") return await runOpenAiCompatible(system, prompt, schema);
+    if (provider === "openai-compatible") return await runOpenAiCompatible(system, prompt, schema, compatibleRequestLimit);
+    if (provider === "githubcopilot") {
+      return await withWorkspace(cwd => runGitHubCopilot(system, prompt, schema, cwd,
+        Math.max(1, deadline - Date.now()), diagnostic, modelId));
+    }
     return await withWorkspace(async cwd => {
       diagnostic?.("request", `provider=${provider}; starting isolated readiness`);
       const command = await prepare(provider, cwd, diagnostic ? (stage, message) => {

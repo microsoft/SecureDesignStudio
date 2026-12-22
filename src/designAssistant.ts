@@ -2,17 +2,22 @@ import { SERVICES } from "./services";
 import {
   designAuthenticationPlanChoices, designCatalogChoices, designPlanChoices, designProtocolPlanChoices,
   parseDesignPlan, parseDesignResult, validateDesignApplicationIds, validateDesignCatalog,
-  type DesignPlan, type DesignResult, type DesignTurn,
+  type AnalysisNotes, type DesignPlan, type DesignResult, type DesignTurn,
 } from "../shared/designContract";
 import type { DesignRequestSnapshot, buildDesignPlanContext } from "./threatModelDesigner";
 import {
   assertAiRequestBudget, jsonByteLength, validateAiRequestGuidance,
   MAX_AI_REQUEST_BYTES, MAX_GUIDANCE_CONTEXT_BYTES,
+  DIAGRAM_DRAFT_MODE_HEADER, MAX_DIAGRAM_DRAFT_REQUEST_BYTES,
   type AiGuidanceReference,
 } from "../shared/aiDesignGuidance";
 import { guidanceReferencesForFinding } from "./aiDesignGuidance";
 import type { AiProviderId } from "../shared/aiProviders";
 import { isWorkItemType, type WorkItemType } from "../shared/adoContract";
+import {
+  contextReferences, parseDesignDocuments, parseDeveloperHandoff, parseDiagramDraft, parseSourceDiagram,
+  type DesignDocument, type DeveloperHandoff, type DiagramDraft,
+} from "../shared/workflowContract";
 
 export type AssistantMode = "chat" | "analyze";
 
@@ -35,23 +40,28 @@ export interface AssistantFinding {
   weaknessType?: string;
 }
 
-export interface AssistantResponse {
+export interface AssistantResponse extends AnalysisNotes {
   answer: string;
   references: AssistantReference[];
   findings: AssistantFinding[];
+  findingsTruncated?: boolean;
 }
 
-export interface AssistantAnalysisSnapshot {
+export interface AssistantAnalysisSnapshot extends AnalysisNotes {
   id?: string;
   documentSessionId: number;
   scenarioId: string;
   scenarioName: string;
   createdAt: number;
   answer: string;
+  nodeCount?: number;
+  flowCount?: number;
+  findingsTruncated?: boolean;
 }
 
 export interface AssistantRequest {
   provider?: AiProviderId;
+  modelId?: string;
   mode: AssistantMode;
   question: string;
   context: unknown;
@@ -116,7 +126,7 @@ export async function askDesignAssistant(
 }
 
 export async function askThreatModelDesigner(
-  request: { mode: "design"; question: string; context: DesignRequestSnapshot["context"]; history: DesignTurn[]; provider?: AiProviderId },
+  request: { mode: "design"; question: string; context: DesignRequestSnapshot["context"]; history: DesignTurn[]; provider?: AiProviderId; modelId?: string; sourceDiagram?: string },
   signal?: AbortSignal,
 ): Promise<DesignResult> {
   const result = parseDesignResult(await requestAssistant(request, signal), { existingScenario: request.context.scenario !== null });
@@ -128,7 +138,7 @@ export async function askThreatModelDesigner(
 // Planning step: the model sees only the compact type, protocol and
 // authentication indexes and selects the entries whose guidance design needs.
 export async function planThreatModelDesign(
-  request: { mode: "design-plan"; question: string; context: DesignPlanContext; history: DesignTurn[]; provider?: AiProviderId },
+  request: { mode: "design-plan"; question: string; context: DesignPlanContext; history: DesignTurn[]; provider?: AiProviderId; modelId?: string; sourceDiagram?: string },
   signal?: AbortSignal,
 ): Promise<DesignPlan> {
   return parseDesignPlan(await requestAssistant(request, signal), designPlanChoices(request.context),
@@ -136,6 +146,31 @@ export async function planThreatModelDesign(
 }
 
 export type DesignPlanContext = ReturnType<typeof buildDesignPlanContext>;
+
+// Drafts one Mermaid flowchart from design documents; nothing is applied to the model.
+export async function draftDiagramFromDocuments(
+  request: { question: string; documents: DesignDocument[]; provider?: AiProviderId; modelId?: string },
+  signal?: AbortSignal,
+): Promise<DiagramDraft> {
+  const documents = parseDesignDocuments(request.documents);
+  return parseDiagramDraft(await requestAssistant({
+    mode: "diagram-draft", question: request.question, context: { documents },
+    ...(request.provider ? { provider: request.provider } : {}),
+    ...(request.modelId ? { modelId: request.modelId } : {}),
+  }, signal));
+}
+
+// References are accepted only when they name an element in the exact request context.
+export async function askDeveloperHandoff(
+  request: { question: string; context: unknown; provider?: AiProviderId; modelId?: string },
+  signal?: AbortSignal,
+): Promise<DeveloperHandoff> {
+  return parseDeveloperHandoff(await requestAssistant({
+    mode: "handoff", question: request.question, context: request.context,
+    ...(request.provider ? { provider: request.provider } : {}),
+    ...(request.modelId ? { modelId: request.modelId } : {}),
+  }, signal), contextReferences(request.context));
+}
 
 export interface DesignSelection {
   nodeTypeIds?: readonly string[];
@@ -148,6 +183,7 @@ export const SINGLE_CALL_CONTEXT_BYTES = 96_000;
 
 type DesignRequest = {
   mode: "design"; question: string; context: DesignRequestSnapshot["context"]; history: DesignTurn[]; provider?: AiProviderId;
+  modelId?: string; sourceDiagram?: string;
 };
 type SnapshotKeys = Pick<DesignRequestSnapshot, "scenarioId" | "documentKey" | "catalogKey">;
 
@@ -233,15 +269,19 @@ export async function runThreatModelDesign(options: {
   question: string;
   history: DesignTurn[];
   provider?: AiProviderId;
+  modelId?: string;
+  sourceDiagram?: string;
   prepareDesign: (selection?: DesignSelection) => DesignRequestSnapshot;
   preparePlan: () => DesignPlanContext;
   signal?: AbortSignal;
   onStatus?: (message: string) => void;
   singleCallContextBytes?: number;
 }): Promise<{ response: DesignResult; expected: DesignRequestSnapshot; plan?: DesignPlan; scopeNote: string; coverage: string }> {
-  const { question, history, provider, prepareDesign, preparePlan, signal, onStatus } = options;
+  const { question, history, provider, modelId, prepareDesign, preparePlan, signal, onStatus } = options;
+  const sourceDiagram = parseSourceDiagram(options.sourceDiagram);
+  const diagramField = { ...(modelId ? { modelId } : {}), ...(sourceDiagram === undefined ? {} : { sourceDiagram }) };
   const designRequest = (context: DesignRequestSnapshot["context"]): DesignRequest =>
-    ({ mode: "design", question, context, history, ...(provider ? { provider } : {}) });
+    ({ mode: "design", question, context, history, ...(provider ? { provider } : {}), ...diagramField });
   const required: DesignSelection = { nodeTypeIds: [], protocolIds: [], authenticationIds: [] };
   let pinned: DesignRequestSnapshot | undefined;
   try {
@@ -271,7 +311,7 @@ export async function runThreatModelDesign(options: {
   }
 
   const planContext = preparePlan();
-  const planRequest = { mode: "design-plan" as const, question, context: planContext, history, ...(provider ? { provider } : {}) };
+  const planRequest = { mode: "design-plan" as const, question, context: planContext, history, ...(provider ? { provider } : {}), ...diagramField };
   try {
     assertRequestFits(planRequest);
   } catch (cause) {
@@ -307,7 +347,15 @@ export async function runThreatModelDesign(options: {
 }
 
 async function requestAssistant(
-  request: AssistantRequest | { mode: "design" | "design-plan"; question: string; context: unknown; history: DesignTurn[]; provider?: AiProviderId },
+  request: {
+    mode: AssistantMode | "design" | "design-plan" | "diagram-draft" | "handoff";
+    question: string;
+    context: unknown;
+    history?: DesignTurn[];
+    provider?: AiProviderId;
+    modelId?: string;
+    sourceDiagram?: string;
+  },
   signal?: AbortSignal,
 ): Promise<unknown> {
   if (!SERVICES.assistant.enabled) {
@@ -315,11 +363,19 @@ async function requestAssistant(
   }
   // Mode-specific guidance kinds, bindings and budgets are checked before fetch.
   validateAiRequestGuidance(request);
-  assertAiRequestBudget(request);
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (request.mode === "diagram-draft") {
+    if (jsonByteLength(request) > MAX_DIAGRAM_DRAFT_REQUEST_BYTES) {
+      throw new Error("The diagram draft exceeds the 12 MB request limit after JSON encoding. Select fewer or smaller documents; nothing was sent.");
+    }
+    headers[DIAGRAM_DRAFT_MODE_HEADER] = request.mode;
+  } else {
+    assertAiRequestBudget(request);
+  }
 
   const response = await fetch(SERVICES.assistant.endpoint, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(request),
     signal,
   });

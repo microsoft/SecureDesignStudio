@@ -62,7 +62,21 @@ interface UiShellApi extends UiPreferences {
   resetPreferences: () => void;
   fitViewRequest: number;
   requestFitView: () => void;
+  changeReviewRequest: number;
+  requestChangeReview: () => void;
+  designRequest: number;
+  requestDesign: () => void;
+  designSessionOpen: boolean;
+  setDesignSessionOpen: (open: boolean) => void;
+  diagramPreview: DiagramPreviewState | null;
+  setDiagramPreview: (preview: DiagramPreviewState | null) => void;
   reopenFocusRequest: number;
+}
+
+// A read-only diagram drafted in Design with AI, shown over the canvas before it becomes model content.
+export interface DiagramPreviewState {
+  source: string;
+  title: string;
 }
 
 const STORAGE_KEY = "ps-ui-preferences-v2";
@@ -159,6 +173,10 @@ export function UiShellProvider({ children }: { children: ReactNode }) {
     "secure-design-studio-diagram.tma",
   );
   const [fitViewRequest, setFitViewRequest] = useState(0);
+  const [changeReviewRequest, setChangeReviewRequest] = useState(0);
+  const [designRequest, setDesignRequest] = useState(0);
+  const [designSessionOpen, setDesignSessionOpen] = useState(false);
+  const [diagramPreview, setDiagramPreview] = useState<DiagramPreviewState | null>(null);
   const [reopenFocusRequest, setReopenFocusRequest] = useState(0);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const focusTicketRef = useRef(0);
@@ -296,9 +314,17 @@ export function UiShellProvider({ children }: { children: ReactNode }) {
       },
       fitViewRequest,
       requestFitView: () => setFitViewRequest((current) => current + 1),
+      changeReviewRequest,
+      requestChangeReview: () => setChangeReviewRequest((current) => current + 1),
+      designRequest,
+      requestDesign: () => setDesignRequest((current) => current + 1),
+      designSessionOpen,
+      setDesignSessionOpen,
+      diagramPreview,
+      setDiagramPreview,
       reopenFocusRequest,
     };
-  }, [preferences, documentFileName, fitViewRequest, reopenFocusRequest, inspectorPresentation, reviewNavigation, findingDetail, endReviewNavigation]);
+  }, [preferences, documentFileName, fitViewRequest, changeReviewRequest, designRequest, designSessionOpen, diagramPreview, reopenFocusRequest, inspectorPresentation, reviewNavigation, findingDetail, endReviewNavigation]);
 
   return (
     <UiShellContext.Provider value={value}>{children}</UiShellContext.Provider>

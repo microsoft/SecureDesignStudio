@@ -9,6 +9,7 @@ import { definition } from "./catalog-fixtures.mjs";
 
 const contract = await import("../../shared/aiDesignGuidance.ts");
 const designContract = await import("../../shared/designContract.ts");
+const workflowContract = await import("../../shared/workflowContract.ts");
 const adoContract = await import("../../shared/adoContract.ts");
 const guidanceRuntime = await import("../../src/aiDesignGuidance.ts");
 const { guidanceReferencesForFinding, formatGuidanceReferences } = guidanceRuntime;
@@ -363,6 +364,7 @@ function loadBrowserTransport(handler) {
       if (name === "./services") return { SERVICES: { assistant: { enabled: true, endpoint: "/synthetic" } } };
       if (name === "../shared/designContract") return designContract;
       if (name === "../shared/aiDesignGuidance") return contract;
+      if (name === "../shared/workflowContract") return workflowContract;
       if (name === "./aiDesignGuidance") return guidanceRuntime;
       if (name === "../shared/adoContract") return adoContract;
       throw new Error(`Unexpected dependency ${name}`);
@@ -568,6 +570,7 @@ test("auth AI: synthetic API keeps hostile authentication cards out of trusted p
     name => {
       if (name === "../../shared/designContract") return designContract;
       if (name === "../../shared/aiDesignGuidance") return contract;
+      if (name === "../../shared/workflowContract") return workflowContract;
       if (name === "@azure/identity") return { DefaultAzureCredential: class { async getToken() { tokens++; return { token: "synthetic" }; } } };
       throw new Error(`Unexpected module ${name}`);
     }, module, module.exports,
@@ -731,6 +734,7 @@ function loadDesignApi() {
     name => {
       if (name === "../../shared/designContract") return designContract;
       if (name === "../../shared/aiDesignGuidance") return contract;
+      if (name === "../../shared/workflowContract") return workflowContract;
       if (name === "@azure/identity") return { DefaultAzureCredential: class { async getToken() { return { token: "synthetic" }; } } };
       throw new Error(`Unexpected module ${name}`);
     }, module, module.exports,

@@ -105,6 +105,10 @@ export function AboutDialog({ onClose, showLibraries = false }: { onClose: () =>
                 : ai.error || "Checking provider configuration."}</p>}
               {SERVICES.assistant.enabled && <p>Endpoint: <code>{SERVICES.assistant.endpoint}</code>
                 {SERVICES.assistant.endpoint.startsWith("/") && " (same origin)"}</p>}
+              {__PS_LOCAL_AI__ && <p>Prompts and included model context go to the selected provider.
+                Claude, Codex and GitHub Copilot use your subscription allowance.
+                OpenAI-compatible endpoints use your configured server and its data-handling policy.
+                Switching providers starts a new conversation without changing the diagram.</p>}
             </dd></div>
           </dl>
           <details className="ps-third-party-notice">

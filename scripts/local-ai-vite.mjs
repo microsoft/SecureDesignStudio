@@ -8,7 +8,7 @@ function sendJson(response, status, body) {
   response.end(JSON.stringify(body));
 }
 
-export function localAiVitePlugin({ cliOnly = true } = {}) {
+export function localAiVitePlugin({ cliOnly = true, diagramDraft = null } = {}) {
   return {
     name: "secure-design-studio-local-ai",
     apply: "serve",
@@ -72,18 +72,25 @@ export function localAiVitePlugin({ cliOnly = true } = {}) {
         try {
           let body;
           if (request.method === "POST") {
+            const largerDraft = diagramDraft && request.headers[diagramDraft.header] === "diagram-draft";
+            const requestLimit = largerDraft ? diagramDraft.limit : AI_REQUEST_LIMIT;
             const chunks = [];
             let size = 0;
             for await (const chunk of request) {
               size += chunk.length;
-              if (size > AI_REQUEST_LIMIT) {
-                sendJson(response, 413, { error: "The selected model context is too large to analyze." });
+              if (size > requestLimit) {
+                sendJson(response, 413, { error: largerDraft ? "The diagram draft exceeds the 12 MB request limit. Select fewer or smaller documents."
+                  : "The selected model context is too large to analyze." });
                 return;
               }
               chunks.push(chunk);
             }
             const text = Buffer.concat(chunks).toString("utf8");
             try { body = JSON.parse(text); } catch { body = text; }
+            if (size > AI_REQUEST_LIMIT && body?.mode !== "diagram-draft") {
+              sendJson(response, 413, { error: "The selected model context is too large to analyze." });
+              return;
+            }
           }
 
           const { default: handler } = await server.ssrLoadModule("/api/design-assistant/index.ts");

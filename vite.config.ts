@@ -8,6 +8,7 @@ import { distributionLicensePlugin } from "./scripts/distribution-license.mjs";
 import { localAiVitePlugin } from "./scripts/local-ai-vite.mjs";
 import { localAdoVitePlugin } from "./scripts/local-ado-vite.mjs";
 import { normalizeAdoAuthentication } from "./shared/adoContract.ts";
+import { DIAGRAM_DRAFT_MODE_HEADER, MAX_DIAGRAM_DRAFT_REQUEST_BYTES } from "./shared/aiDesignGuidance.ts";
 
 // Set BUILD_SINGLE_FILE=1 to emit a single self-contained index.html (in
 // dist-single/) with all JS/CSS inlined. The default `npm run build` runs
@@ -65,7 +66,9 @@ export default defineConfig(async ({ command, mode }) => {
   if (services.selection.error) console.warn(`[service-configuration] ${services.selection.error}`);
 
   return {
-    plugins: [react(), libraries.plugin, ...(localAi ? [localAiVitePlugin({ cliOnly })] : []),
+    plugins: [react(), libraries.plugin, ...(localAi ? [localAiVitePlugin({
+      cliOnly, diagramDraft: { header: DIAGRAM_DRAFT_MODE_HEADER, limit: MAX_DIAGRAM_DRAFT_REQUEST_BYTES },
+    })] : []),
       ...(localAdo ? [localAdoVitePlugin()] : []),
       await distributionLicensePlugin(process.cwd(), packageJson), ...(singleFile ? [singleFileBuildPlugin()] : []),
       ...(!localOnly ? [serviceBuildReceiptPlugin(services, singleFile, packageJson.version)] : [])],

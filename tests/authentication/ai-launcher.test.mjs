@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 
 const script = await readFile(new URL("../../Start-SecureDesignStudio-WithAI.ps1", import.meta.url), "utf8");
 const common = await readFile(new URL("../../scripts/launcher-common.ps1", import.meta.url), "utf8");
+const shellScript = await readFile(new URL("../../start-securedesignstudio-with-ai.sh", import.meta.url), "utf8");
 const diagnostics = common.slice(common.indexOf("function Write-LocalProviderDiagnostics"),
   common.indexOf("function Get-NodeVersion"));
 
@@ -52,16 +53,17 @@ test("launchers: healthy dependencies are reused and first run installs once", {
 });
 
 function run(provider, { loggedIn = true, missing = false, switches = "", interactive = false,
-  wrapperOnly = false, malformed = false, npmNative = false } = {}) {
+  wrapperOnly = false, malformed = false, npmNative = false, menuChoice = "2" } = {}) {
   const helpers = `
 ${diagnostics}
 function Write-SetupError { param([string[]]$Lines) $Lines | Write-Output }
 function Write-SetupWarning { param([string[]]$Lines) $Lines | Write-Output }
 function Write-SetupStep { param([string]$Message) Write-Output $Message }
 function Test-LauncherInteractive { return $${interactive} }
-function Read-Host { param([string]$Prompt) return "2" }
+function Read-Host { param([string]$Prompt) return "${menuChoice}" }
 function Install-ProjectDependencies { param($RelativePath, $Label)
   $script:installs += $RelativePath
+  $script:installTokenPresent += [bool]$env:SDS_GITHUB_TOKEN
 }
 function Assert-NodeToolchain { param([switch]$NoInstallOffer)
   if ($DiagnoseProvider -and -not $NoInstallOffer) { throw "Diagnostics must not offer runtime installation." }
@@ -90,7 +92,7 @@ function Test-Path { param($LiteralPath, $PathType)
   return $true
 }
 function npm { param($Action, $Command)
-  Write-Output ("MOCK_START:" + (@{provider=$env:SDS_AI_PROVIDER;local=$env:SDS_LOCAL_AI;debug=$env:SDS_AI_DEBUG;cliOnly=$env:SDS_LOCAL_AI_CLI_ONLY;azureCalls=$script:azCalls;funcCalls=$script:funcCalls;installs=$script:installs;command="$Action $Command"} | ConvertTo-Json -Compress))
+  Write-Output ("MOCK_START:" + (@{provider=$env:SDS_AI_PROVIDER;local=$env:SDS_LOCAL_AI;debug=$env:SDS_AI_DEBUG;cliOnly=$env:SDS_LOCAL_AI_CLI_ONLY;azureCalls=$script:azCalls;funcCalls=$script:funcCalls;installs=$script:installs;installTokenPresent=$script:installTokenPresent;githubTokenPresent=[bool]$env:SDS_GITHUB_TOKEN;command="$Action $Command"} | ConvertTo-Json -Compress))
   $global:LASTEXITCODE = 0
 }
 function node {
@@ -117,8 +119,10 @@ function node {
 $script:azCalls = 0
 $script:funcCalls = 0
 $script:installs = @()
+$script:installTokenPresent = @()
 $env:PATH = "C:\\synthetic-cli;relative;C:drive-relative"
 $env:OPENAI_API_KEY = "PRIVATE_SYNTHETIC_SECRET"
+$env:SDS_GITHUB_TOKEN = "ghu_PRIVATE_SYNTHETIC_TOKEN"
 `;
   const body = script
     .replace("Set-Location $PSScriptRoot", "")
@@ -147,8 +151,8 @@ test("AI launcher: compatible endpoint selection uses the Vite bridge without lo
   assert.doesNotMatch(invalid.text, /MOCK_START:|PRIVATE_SYNTHETIC_SECRET|openai-compatible\.exe/);
 });
 
-test("AI launcher: Claude and Codex start without Functions or API installation", { skip: process.platform !== "win32" }, () => {
-  for (const provider of ["Azure", "Claude", "Codex", ""]) {
+test("AI launcher: Claude, Codex and GitHub Copilot start without Functions or API installation", { skip: process.platform !== "win32" }, () => {
+  for (const provider of ["Azure", "Claude", "Codex", "GitHubCopilot", ""]) {
     const result = run(provider, { interactive: !provider });
     assert.equal(result.status, 0, result.text);
     const state = JSON.parse(result.text.match(/MOCK_START:(\{.*\})/)[1]);
@@ -161,6 +165,11 @@ test("AI launcher: Claude and Codex start without Functions or API installation"
     assert.equal(state.command, provider === "Azure" ? "run dev:ai" : "run dev:ai:local");
     assert.equal(state.cliOnly, provider === "Azure" ? null : "1");
     if (provider !== "Azure") assert.match(result.text, /No Azure Functions host or API package is needed/);
+    if (provider === "GitHubCopilot") {
+      assert.deepEqual(state.installTokenPresent, [false]);
+      assert.equal(state.githubTokenPresent, true);
+    }
+    assert.doesNotMatch(result.text, /PRIVATE_SYNTHETIC_TOKEN/);
   }
 });
 
@@ -172,8 +181,102 @@ test("AI launcher: interaction debug switch explicitly enables safe diagnostics"
   assert.match(result.text, /AI interaction diagnostics enabled/);
 });
 
+test("AI launcher: PowerShell menu option five selects GitHub Copilot", { skip: process.platform !== "win32" }, () => {
+  const result = run("", { interactive: true, menuChoice: "5" });
+  assert.equal(result.status, 0, result.text);
+  assert.match(result.text, /5\. GitHub Copilot/);
+  const state = JSON.parse(result.text.match(/MOCK_START:(\{.*\})/)[1]);
+  assert.equal(state.provider, "githubcopilot");
+  assert.equal(state.command, "run dev:ai:local");
+  assert.equal(state.cliOnly, "1");
+  assert.deepEqual(state.installTokenPresent, [false]);
+});
+
+function runShell(args, { interactive = false, available = true, malformed = false,
+  token = "ghu_PRIVATE_SYNTHETIC_TOKEN", ghReady = true } = {}) {
+  const script = `
+import { main } from ${JSON.stringify(new URL("../../scripts/launch.mjs", import.meta.url).href)};
+const deps = {
+  platform: process.platform, nodeVersion: process.version, typescriptFeature: true,
+  env: { SDS_GITHUB_TOKEN: ${JSON.stringify(token)} }, print: console.log,
+  interactive: () => ${interactive}, ask: async () => "5", hasCommand: () => true,
+  exists: name => name === "package.json", dependenciesHealthy: () => false,
+  portFree: async () => true,
+  githubToken: () => ${JSON.stringify(ghReady ? "ghu_PRIVATE_SYNTHETIC_FROM_GH" : "")},
+  preflight: provider => ({
+    exitCode: ${available ? 0 : 1},
+    readiness: ${malformed ? "null" : `{ id: provider, available: ${available}, message: "Synthetic readiness." }`}
+  }),
+  npm: async (args, env) => {
+    if (args.includes("ci")) console.log("INSTALL_TOKEN:" + (env.SDS_GITHUB_TOKEN ? "present" : ""));
+    else console.log("MOCK_START:" + JSON.stringify({
+      provider: env.SDS_AI_PROVIDER, cliOnly: env.SDS_LOCAL_AI_CLI_ONLY,
+      githubTokenPresent: env.SDS_GITHUB_TOKEN ? "present" : ""
+    }));
+    return 0;
+  }
+};
+try { process.exitCode = await main(${JSON.stringify(["--ai", ...args])}, deps); }
+catch (error) { console.log(...error.lines); process.exitCode = error.exitCode; }
+`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
+    encoding: "utf8", windowsHide: true, timeout: 20_000,
+  });
+  if (result.error) throw result.error;
+  return { status: result.status, text: result.stdout + result.stderr };
+}
+
+test("AI launcher: public launcher menu and explicit Copilot selection use the isolated local bridge", () => {
+  for (const [args, options] of [[[], { interactive: true }], [["--provider", "GitHubCopilot"], {}]]) {
+    const result = runShell(args, options);
+    assert.equal(result.status, 0, result.text);
+    if (options.interactive) assert.match(result.text, /5\. GitHub Copilot/);
+    const state = JSON.parse(result.text.match(/MOCK_START:(\{.*\})/)[1]);
+    assert.equal(state.provider, "githubcopilot");
+    assert.equal(state.cliOnly, "1");
+    assert.equal(state.githubTokenPresent, "present");
+    assert.match(result.text, /INSTALL_TOKEN:\r?\n/);
+    assert.doesNotMatch(result.text, /INSTALL_TOKEN:present|PRIVATE_SYNTHETIC|dev:ai(?:\s|$)/);
+  }
+});
+
+test("AI launcher: public Copilot diagnostics never install or start and can use GitHub CLI credentials", () => {
+  const result = runShell(["--provider", "githubcopilot", "--diagnose-provider"], { token: "" });
+  assert.equal(result.status, 0, result.text);
+  assert.match(result.text, /Diagnostics complete/);
+  assert.doesNotMatch(result.text, /INSTALL_TOKEN|MOCK_START|PRIVATE_SYNTHETIC/);
+});
+
+test("AI launcher: public launcher failures never start a server or silently select another provider", () => {
+  for (const [args, options] of [
+    [[], {}],
+    [["--provider", "unknown"], {}],
+    [["--provider", "githubcopilot"], { token: "", ghReady: false }],
+    [["--provider", "githubcopilot"], { token: "ghp_PRIVATE_SYNTHETIC_CLASSIC" }],
+    [["--provider", "githubcopilot"], { available: false }],
+    [["--provider", "githubcopilot"], { malformed: true }],
+  ]) {
+    const result = runShell(args, options);
+    assert.notEqual(result.status, 0, result.text);
+    assert.doesNotMatch(result.text, /MOCK_START|PRIVATE_SYNTHETIC/);
+  }
+});
+
+test("AI launcher: the retained POSIX wrapper delegates options to the public launcher", () => {
+  assert.match(shellScript, /exec node scripts\/launch\.mjs --ai "\$@"/);
+  const result = spawnSync("bash", ["--noprofile", "--norc", "-c",
+    `node() { command "$SDS_TEST_NODE" "$@"; }; ${shellScript}`, "sds-wrapper-test", "--help"], {
+    encoding: "utf8", windowsHide: true, timeout: 20_000,
+    cwd: new URL("../../", import.meta.url),
+    env: { ...process.env, SDS_TEST_NODE: process.execPath.replaceAll("\\", "/") },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /githubcopilot/);
+});
+
 test("AI launcher: missing CLI, non-subscription login and unattended missing selection never start", { skip: process.platform !== "win32" }, () => {
-  for (const provider of ["Claude", "Codex"]) {
+  for (const provider of ["Claude", "Codex", "GitHubCopilot"]) {
     for (const options of [{ missing: true }, { loggedIn: false }]) {
       const result = run(provider, options);
       assert.equal(result.status, 1, result.text);
@@ -195,18 +298,23 @@ test("AI launcher: Azure-only switches cannot bypass subscription authentication
 });
 
 test("AI launcher: diagnostic-only readiness exits before Core Tools, dependencies and servers", { skip: process.platform !== "win32" }, () => {
-  for (const provider of ["Claude", "Codex"]) {
+  for (const provider of ["Claude", "Codex", "GitHubCopilot"]) {
     const result = run(provider, { switches: "-DiagnoseProvider" });
     assert.equal(result.status, 0, result.text);
     assert.match(result.text, /Diagnostics complete\. No servers started/);
-    assert.match(result.text, /Native PATH candidates: 1/);
-    assert.match(result.text, /PATH entries ignored: 2/);
     assert.match(result.text, /valid readiness response: True/);
     assert.doesNotMatch(result.text, /MOCK_START|PRIVATE_SYNTHETIC_SECRET/);
+    if (provider === "GitHubCopilot") {
+      assert.match(result.text, /official @github\/copilot-sdk/i);
+      assert.doesNotMatch(result.text, /Native PATH candidates/);
+    } else {
+      assert.match(result.text, /Native PATH candidates: 1/);
+      assert.match(result.text, /PATH entries ignored: 2/);
+    }
   }
   const azure = run("Azure", { switches: "-DiagnoseProvider" });
   assert.equal(azure.status, 1);
-  assert.match(azure.text, /applies to Claude, Codex and OpenAICompatible/);
+  assert.match(azure.text, /applies to Claude, Codex, GitHubCopilot and OpenAICompatible/);
 });
 
 test("AI launcher: incomplete npm installs report shared discovery failure without running the wrapper", { skip: process.platform !== "win32" }, () => {

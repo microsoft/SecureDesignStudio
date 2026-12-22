@@ -24,7 +24,7 @@ three ways:
 
 Connected features are off by default and need explicit configuration:
 collaboration (Yjs over Azure Web PubSub) and the AI Design Assistant (Azure
-OpenAI when hosted; Azure, Claude Code or Codex CLI when local), plus Azure
+OpenAI when hosted; Azure, Claude Code, Codex CLI or GitHub Copilot when local), plus Azure
 DevOps work-item submission. Local ADO uses the separate `npm run dev:ado`
 mode with an administrator-supplied SPA registration; ordinary local startup
 does not enable the ADO relay, AI or collaboration.
@@ -81,7 +81,7 @@ through `normalizeDoc` in `src/store.tsx`.
 | Tampering, EoP | Script injection through text fields | React renders model text as text; no `innerHTML`, `dangerouslySetInnerHTML`, `eval` or `window.open` in `src/` and `shared/` | None known |
 | Tampering, EoP | `javascript:` or `data:` links in work items and references | `src/urlSafety.ts` allows only absolute `http`, `https` and `mailto` URLs; link render sites use it or an equivalent `http(s)` check. Import also drops dangerous schemes after removing control characters | None known (S1 fixed) |
 | Info disclosure, DoS | XXE or entity expansion in `.tm7` | `<!DOCTYPE` and `<!ENTITY` are rejected before `DOMParser` runs (`src/tm7Import.ts`) | None known |
-| Tampering | Zip slip or zip bomb | No user archive is ever extracted; `unzipSync` reads only the bundled Visio template | None |
+| Tampering, DoS | Zip slip or zip bomb | Design with AI reads selected Word/PowerPoint ZIP entries in browser memory, never to filesystem paths; compressed files and extracted XML have bounded sizes. Visio export reads only the bundled template | Images and embedded objects are not imported |
 | DoS | A non-string field (`"title": {}`) crashes rendering, and autosave keeps the bad model | `normalizeDoc` accepts only strings for rendered text (names, descriptions, comment and issue text, edge handles and notes) and only finite numbers for positions, waypoints, boundary sizes, edge numbers and timestamps (`src/store.tsx`). A top-level error boundary (`src/components/AppErrorBoundary.tsx`) replaces a blank page with Reload, Download autosave and a confirmed Discard | Fields outside `normalizeDoc`'s text and position checks rely on the error boundary (S4 fixed) |
 | DoS | Catastrophic regex in a node type's `endpointRegex` (length-capped at 1000, compiled, then run on pasted text) | Length cap only | **S5, open**; reachability from document data unconfirmed |
 | DoS, Tampering | Very large imports; `__proto__` keys | Prototype changes stay on a local object (no global pollution) | **S9, open** (Info; self-DoS only) |
@@ -100,18 +100,18 @@ through `normalizeDoc` in `src/store.tsx`.
 ### TB3: local AI bridge and CLIs
 
 The bridge exists only in AI mode. It is Vite middleware on
-`/api/design-assistant` that loads `api/design-assistant/index.ts` and spawns
-the selected CLI through `api/design-assistant/localProviders.ts`.
+`/api/design-assistant` that loads `api/design-assistant/index.ts` and invokes
+the selected local provider through `api/design-assistant/localProviders.ts`.
 
 | STRIDE | Threat | Mitigation in place | Residual |
 |---|---|---|---|
 | Spoofing (CSRF) | A web page makes the bridge spend the user's subscription | Every `POST` must carry `Origin: http://localhost:5173`; any other Origin is refused with 403. No wildcard CORS. The server binds `localhost`, and Vite's host check blocks DNS-rebinding hosts | A local non-browser process can send that Origin header. The bridge does not authenticate local processes |
-| EoP | Prompt injection in model text makes the CLI run commands or read files | Claude: `--tools ""`, `--strict-mcp-config` with no servers, `--setting-sources ""`, hooks and connectors disabled, `--safe-mode`, `--restricted`. Codex: `shell_tool` and hooks disabled, `--sandbox read-only`, `--ephemeral`, user config and rules ignored. Any tool item in Codex's event stream voids the answer | Depends on the CLIs honouring their own flags |
+| EoP | Prompt injection in model text makes a provider run commands or read files | Claude: `--tools ""`, `--strict-mcp-config` with no servers, `--setting-sources ""`, hooks and connectors disabled, `--safe-mode`, `--restricted`. Codex: `shell_tool` and hooks disabled, `--sandbox read-only`, `--ephemeral`, user config and rules ignored; any tool item voids the answer. GitHub Copilot SDK: `empty` mode, no available tools, MCP, skills, custom agents, config discovery, or extensions; permission requests and pre-tool hooks deny; any tool event voids the response | Depends on each official provider runtime honoring its documented controls |
 | EoP | An old or policy-managed CLI ignores the isolation flags | The CLI's help output must list the required flags. Host-managed settings or policy abort the run instead of being overridden | None known |
 | EoP | A planted `claude`/`codex` in the repository runs | Executables inside the repository are refused; `spawn` uses an absolute path and `shell: false` | A malicious binary elsewhere on PATH is out of scope |
-| Info disclosure | The CLI picks up secrets or repository instructions | The child gets an allow-listed environment (no API keys, `NODE_OPTIONS`, proxies or config overrides) and runs in a fresh `mkdtemp` directory outside the repository. On macOS and Linux its `PATH` holds only the running Node's directory and the CLI's own directory | Model content goes to the chosen provider by design |
+| Info disclosure | The CLI or SDK picks up secrets or repository instructions | CLI children get an allow-listed environment and run in a fresh `mkdtemp` directory outside the repository. The SDK runtime gets an allow-listed environment, a fresh working directory, and a temporary Copilot home; config discovery and custom instructions are disabled. The GitHub token is passed via the SDK's supported option, not exposed to the model, browser, arguments, or logs | Model content goes to the chosen provider by design; GitHub CLI credentials are used when the user selects GitHub Copilot |
 | Tampering | A crafted response changes the model | Responses are parsed against a strict schema and rendered as text; a failed validation applies nothing | Plausible but wrong suggestions; users review them |
-| DoS | Oversized requests | 500,000-byte request cap in `scripts/local-ai-vite.mjs` | None |
+| DoS | Oversized requests | `scripts/local-ai-vite.mjs` caps ordinary requests at 500,000 bytes and explicitly identified document-draft requests at 12,000,000 bytes; strict mode-specific validation still applies | Larger document drafts consume more local memory and provider capacity |
 | Info disclosure | Debug logs keep model content | Off by default. `SDS_AI_DEBUG=1` writes a temp file with mode `0600`; content is logged only with `SDS_AI_DEBUG_CONTENT=1` | The bridge does not delete the log file |
 | Tampering, EoP | Vite dev-server advisories | Vite 8.3.5 (#22); CI audits all app dependencies | None known (S2 fixed) |
 
@@ -140,7 +140,7 @@ the selected CLI through `api/design-assistant/localProviders.ts`.
 
 | STRIDE | Threat | Mitigation in place | Residual |
 |---|---|---|---|
-| Tampering | A malicious or vulnerable npm package | Exact lockfile; CI runs `npm ci --ignore-scripts` and fails on high-severity advisories in all app dependencies (dev dependencies are runtime here) and in API production dependencies. The standalone inliner is repository code, not a plugin | The launchers run plain `npm ci` on users' machines, so install scripts run there |
+| Tampering | A malicious or vulnerable npm package | Exact lockfile; CI runs `npm ci --ignore-scripts` and fails on high-severity advisories in all app dependencies (dev dependencies are runtime here) and in API production dependencies. The Copilot SDK and its optional platform runtime are pinned root dev dependencies used only by the local Vite bridge; the standalone inliner is repository code, not a plugin | The launchers run plain `npm ci` on users' machines, so install scripts run there |
 | Tampering | A compromised GitHub Action | Every `uses:` is pinned to a commit SHA; the token has `contents: read`; checkout does not persist credentials | SHA pins need deliberate updates |
 | Spoofing, Tampering | A user downloads a modified build | The release workflow builds from the version tag, publishes `SHA256SUMS`, a CycloneDX SBOM and a GitHub build-provenance attestation, and stops at a draft a maintainer reviews. [Verifying a release download](release-verification.md) explains the checks | Protects only users who run the checks. The workflow has not produced a release yet |
 | Tampering | Line endings break shell scripts | The tracked `.gitattributes` enforces LF for `.sh` wrappers and CRLF for PowerShell scripts | Editors and external archive/copy tools must preserve the expected line endings |
@@ -149,8 +149,8 @@ the selected CLI through `api/design-assistant/localProviders.ts`.
 
 - The user's machine, browser and OS account are not compromised. Anything
   running as the user can already read browser storage.
-- AI providers and their CLIs behave as documented. SDS limits what a CLI may
-  do; it cannot verify the provider's own handling of the data sent to it.
+- AI providers, their CLIs, and the Copilot SDK behave as documented. SDS
+  limits local tool access; it cannot verify provider handling of submitted data.
 - The content of models is the user's responsibility. SDS findings are review
   aids, not proof that a mitigation exists.
 - Native installers, Electron and Tauri are not used. If that changes, this

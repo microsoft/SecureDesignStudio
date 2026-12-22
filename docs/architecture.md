@@ -377,6 +377,12 @@ Reconciliation is what makes repeated reviews workable:
 
 AI Analysis is separate. It returns suggested findings with severities that
 stay suggestions until a person creates an issue or work item from them.
+The same response supplies plain-text `openQuestions` and `coverageNotes`;
+the client captures the requested node and flow counts. The API marks
+`findingsTruncated` when the response exceeds the 25-finding limit. The
+[snapshot](../src/components/AnalysisSnapshot.tsx) derives its headline,
+severity counts and actions from active saved findings, preserving review
+order within a severity. It does not parse the narrative or call AI again.
 
 ## 10. Extensibility
 

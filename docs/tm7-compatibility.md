@@ -33,10 +33,40 @@ but has no scenario exclusion.
 On import, recognized generic types become explicit DFD overrides; service
 types stay blank because native stencils are not SDS service catalog entries.
 Node scope reasons remain per scenario. A true flag without a reason does not
-invent one. A false/absent flag with a reason is diagnosed and the reason is
-omitted to avoid activating an exclusion. External reasons are retained only
-as inactive evidence. Unknown node roles remain unresolved with diagnostics.
+invent one; it is noted and left in scope. A false/absent flag with a reason
+does not activate an exclusion: the reason is noted and kept as a
+`TMT scope reason on "<tab>" (Out Of Scope not set): …` description line.
+External reasons are retained only as inactive evidence. Unknown node roles
+remain unresolved with diagnostics.
 Conflicting shared roles or connector endpoints block replacement.
+
+Template stencils (for example `Request`, `Response` or `Azure Key Vault`)
+are resolved through the `<KnowledgeBase>` template embedded in the file. A
+stencil whose template `ParentId` chain reaches the drawn generic element
+imports as that element without a loss notice, and its name is kept as
+`TMT stencil: …` description text. Only stencil types that the file's
+template does not declare, or declares under a different generic element,
+are reported. List properties are read from their `SelectedIndex`; TMT's
+leading `Select` option and false Booleans count as unset. Set template
+properties on nodes and flows are kept as `Name: value` description lines
+but are not evaluated; they are summarized once on the template notice.
+Template boundary types with a built-in SDS subtype are mapped
+(`AzureTrustBoundary` → Azure; `AzureIaaSVMTrustBoundary` and
+`MachineTrustBoundary` → Machine). Other template boundary types import as
+security boundaries without a subtype and are named in a notice. The
+template's threat-generation rules are not imported; one template notice says
+so and counts the elements whose property values were kept.
+
+SDS scopes nodes only, and the review includes a flow unless it connects an
+External Interactor to an out-of-scope node. Out Of Scope on a TMT flow is
+therefore not applied; its flag and reason are kept per tab as a
+`TMT Out Of Scope on "<tab>": …` description line and reported once.
+Out Of Scope on boundaries is not imported. Notices are grouped per cause,
+name elements by title rather than GUID, and list up to three affected
+titles; graph changes come first, then scope, then everything else. The
+import confirmation shows them under "Notes to review (none of these block
+the import)". For example, nine untouched `Request` / `Response` flows
+produce no per-flow notices.
 
 ## Identity and integrity
 
@@ -46,16 +76,25 @@ Node/flow/boundary/annotation GUIDs keep the existing deterministic ID mapping.
 Same-direction parallel flows remain separate objects. Every connector must
 resolve to node occurrences on its own tab to become a flow.
 
-An explicitly unattached endpoint (blank or all-zero GUID) is a recoverable
-drawing connector, not a graph edge. Import retains the valid diagram and
-previews **each** omitted occurrence with its tab, flow ID and unattached end(s).
-A nonempty label is preserved verbatim as a separate canvas text annotation
-with a new ID reported in that diagnostic. Its position is the midpoint of
-the stored connector endpoints, an explicit approximation when no label box is
-available. No placeholder nodes or coordinate-inferred connections are created.
-Nonzero missing/malformed endpoints still fail, including an invalid opposite
-end of an unattached connector. A valid shared flow on another tab never adds
-the omitted occurrence to this tab.
+An explicitly unattached endpoint (blank or all-zero GUID) is first checked
+against the drawing. TMT leaves a connector end unattached when it is dropped
+on a shape without snapping, so an end whose stored coordinates lie on exactly
+one node of the same tab (outline included, within 6 px) is attached to that
+node. This applies only when every loose end resolves, the result is not a
+self-loop, and it agrees with any real endpoint the same flow declares on
+another tab. Inferred endpoints are reconciled across tabs before attachment;
+if drawing-only candidates disagree, the loose occurrences stay unattached
+and are omitted with a grouped explanation. Conflicting genuine endpoint
+declarations still block import. Attached flows are listed by title in one
+"Connected … verify these flows" notice. Otherwise the connector is a recoverable drawing
+connector, not a graph edge. Import retains the valid diagram and lists the
+omitted connectors once per tab, by title and unattached end(s). A nonempty
+label is preserved verbatim as a separate canvas text annotation positioned at
+the midpoint of the stored connector endpoints, an explicit approximation when
+no label box is available. No placeholder nodes are created. Nonzero
+missing/malformed endpoints still fail, including an invalid opposite end of
+an unattached connector. A valid shared flow on another tab never adds the
+omitted occurrence to this tab.
 
 ## Free-floating text
 
@@ -110,7 +149,7 @@ scenario are omitted; the no-scenario Diagram fallback includes the graph.
 Flow numbers are exported, but the existing importer sorts and compacts them
 to sequential numbers. This limitation is disclosed, not repaired here.
 Unsupported input properties, template behavior and native threat sections
-are reported before replacement.
+are reported before replacement, grouped into one line per cause.
 
 **Explicit authored threat notes are exported as native User-defined records.**
 See [Threat notes](threat-notes.md) for the precise field mapping, aggregation,

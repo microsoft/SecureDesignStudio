@@ -55,7 +55,7 @@ for (const missing of ["", zero]) for (const ends of ["source", "target", "both"
     assert.notEqual(a.id, guid(4));
     assert.deepEqual(result.doc.scenarios[0].textAnnotationIds, [a.id]);
     const warning = result.diagnostics.find(message => message.startsWith("Omitted unattached"));
-    assert.ok(warning.includes(guid(4)) && warning.includes("Synthetic tab") && warning.includes(ends === "both" ? "source and target" : ends));
+    assert.ok(warning.includes('"loose & <label> tail"') && warning.includes("Synthetic tab") && warning.includes(ends === "both" ? "source and target" : ends));
   });
 }
 test("TM7 unattached: empty labels are not invented; nonzero or malformed opposite endpoints still fail", () => {

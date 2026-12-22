@@ -1,4 +1,5 @@
 import { isWorkItemType } from "../shared/adoContract";
+import { parseAnalysisNotes } from "../shared/designContract";
 import type { AiGuidanceReference } from "../shared/aiDesignGuidance";
 import type { AssistantFinding, AssistantReference } from "./designAssistant";
 import type { PsDocument, PsFinding, PsFindingAnalysis } from "./types";
@@ -107,11 +108,23 @@ export function normalizeFindingAnalysis(value: unknown): PsFindingAnalysis | un
       !Number.isFinite(new Date(entry.createdAt).getTime())) {
     throw new Error("Finding analysis timestamp is invalid.");
   }
+  const { nodeCount, flowCount, findingsTruncated } = entry;
+  if ((nodeCount !== undefined || flowCount !== undefined) &&
+      (typeof nodeCount !== "number" || !Number.isSafeInteger(nodeCount) || nodeCount < 0 ||
+       typeof flowCount !== "number" || !Number.isSafeInteger(flowCount) || flowCount < 0)) {
+    throw new Error("Finding analysis scope counts are invalid.");
+  }
+  if (findingsTruncated !== undefined && typeof findingsTruncated !== "boolean") {
+    throw new Error("Finding analysis truncation flag is invalid.");
+  }
   return {
     ...(entry.id !== undefined ? { id: text(entry.id, "Finding analysis ID", true) } : {}),
     scenarioId: text(entry.scenarioId, "Finding analysis scenario ID", true),
     scenarioName: text(entry.scenarioName, "Finding analysis scenario name"),
     createdAt: entry.createdAt, answer: text(entry.answer, "Finding analysis answer"),
+    ...parseAnalysisNotes(entry),
+    ...(nodeCount !== undefined ? { nodeCount, flowCount } : {}),
+    ...(findingsTruncated !== undefined ? { findingsTruncated } : {}),
   };
 }
 

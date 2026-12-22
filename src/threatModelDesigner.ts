@@ -45,9 +45,10 @@ function unavailableSelection(kind: string, id: string): Error {
   return new Error(`AI design selection references unavailable ${kind} "${id}"; it is no longer available in this catalog. No changes were applied; send your prompt again.`);
 }
 
+// A null scenario id designs a new scenario; a non-null id must exist.
 function selectedScenario(doc: PsDocument, scenarioId: string | null): Scenario | undefined {
   const scenario = doc.scenarios.find(item => item.id === scenarioId);
-  if (!scenario && (scenarioId !== null || doc.scenarios.length > 0)) {
+  if (!scenario && scenarioId !== null) {
     throw new Error("Choose a scenario before designing with AI.");
   }
   return scenario;

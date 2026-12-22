@@ -5,6 +5,7 @@ import { readFileSync, unlinkSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { localAiVitePlugin } from "../../scripts/local-ai-vite.mjs";
+import { DIAGRAM_DRAFT_MODE_HEADER, MAX_DIAGRAM_DRAFT_REQUEST_BYTES } from "../../shared/aiDesignGuidance.ts";
 
 function mockServer(handler) {
   let middleware;
@@ -173,6 +174,36 @@ test("local AI Vite plugin bounds request buffering before loading the API handl
   assert.equal(response.statusCode, 413);
   assert.match(JSON.parse(response.body).error, /too large/);
   assert.equal(loaded, false);
+});
+
+test("local AI Vite plugin applies the larger buffer only to marked diagram drafts", async () => {
+  const received = [];
+  const server = mockServer(async (context, request) => {
+    received.push(request.body);
+    context.res = { status: 200 };
+  });
+  localAiVitePlugin({ diagramDraft: { header: DIAGRAM_DRAFT_MODE_HEADER, limit: MAX_DIAGRAM_DRAFT_REQUEST_BYTES } })
+    .configureServer(server);
+  const text = "x".repeat(10_000_000);
+  const send = async (mode, marked = true, padding = text) => {
+    const request = Readable.from([Buffer.from(JSON.stringify({ mode, context: { documents: [{ name: "a.md", text: padding }] } }))]);
+    request.url = "/api/design-assistant";
+    request.method = "POST";
+    request.headers = {
+      host: "localhost:5173",
+      ...(marked ? { [DIAGRAM_DRAFT_MODE_HEADER]: "diagram-draft" } : {}),
+    };
+    request.socket = { remoteAddress: "127.0.0.1" };
+    const response = mockResponse();
+    await server.middleware(request, response, () => assert.fail("API request must be handled."));
+    return response.statusCode;
+  };
+  assert.equal(await send("diagram-draft"), 200);
+  assert.equal(received[0].context.documents[0].text, text);
+  assert.equal(await send("diagram-draft", false), 413);
+  assert.equal(await send("chat"), 413);
+  assert.equal(await send("diagram-draft", true, "x".repeat(12_000_000)), 413);
+  assert.equal(received.length, 1);
 });
 
 test("local AI Vite plugin leaves unrelated URLs to Vite", async () => {

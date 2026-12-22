@@ -20,8 +20,9 @@ export const MINIMUM_NODE = [22, 12, 0];
 export const TYPE_STRIPPING_NODE = [22, 18, 0];
 export const FUNCTIONS_NODE_MAJORS = [22, 24];
 export const RECOMMENDED_NODE_MAJOR = 24;
-const PROVIDERS = ["azure", "claude", "codex"];
-const LABELS = { azure: "Azure", claude: "Claude", codex: "Codex" };
+const PROVIDERS = ["azure", "claude", "codex", "openai-compatible", "githubcopilot"];
+const LABELS = { azure: "Azure", claude: "Claude", codex: "Codex",
+  "openai-compatible": "OpenAI-compatible", githubcopilot: "GitHub Copilot" };
 const BYO_AI_DOC = path.join("docs", "bring-your-own-ai.md");
 
 export class LaunchError extends Error {
@@ -33,13 +34,13 @@ export class LaunchError extends Error {
 }
 
 const USAGE = [
-  "Usage: node scripts/launch.mjs [--ai [--provider azure|claude|codex] [options]]",
+  "Usage: node scripts/launch.mjs [--ai [--provider azure|claude|codex|openai-compatible|githubcopilot] [options]]",
   "",
   "  --ai                  Start with the optional AI Design Assistant.",
   "  --provider <name>     Initial AI provider. Omit for an interactive menu.",
   "  --skip-auth-check     Azure only: start without checking for an Azure identity.",
   "  --verify-endpoint     Azure only: probe the deployment (may incur usage).",
-  "  --diagnose-provider   Claude/Codex only: check readiness, start nothing.",
+  "  --diagnose-provider   Local providers only: check readiness, start nothing.",
   "  --debug-ai            Sanitized interaction diagnostics.",
   "  --debug-ai-content    Also log full prompts and responses to a local temp file.",
 ];
@@ -55,7 +56,7 @@ export function parseArgs(argv) {
     const [name, inline] = arg.startsWith("--provider=") ? ["--provider", arg.slice(11)] : [arg, undefined];
     if (name === "--provider") {
       const value = inline ?? argv[++i];
-      if (!value) throw new LaunchError(["--provider needs a value: azure, claude or codex.", ...USAGE], 2);
+      if (!value) throw new LaunchError([`--provider needs a value: ${PROVIDERS.join(", ")}.`, ...USAGE], 2);
       options.provider = value.toLowerCase();
     } else if (flags[name]) {
       options[flags[name]] = true;
@@ -68,7 +69,7 @@ export function parseArgs(argv) {
     options.diagnoseProvider || options.debugAi || options.debugAiContent;
   if (aiOnly && !options.ai) throw new LaunchError(["AI options need --ai.", "", ...USAGE], 2);
   if (options.provider && !PROVIDERS.includes(options.provider)) {
-    throw new LaunchError([`Unknown provider '${options.provider}'. Use azure, claude or codex.`], 2);
+    throw new LaunchError([`Unknown provider '${options.provider}'. Use ${PROVIDERS.join(", ")}.`], 2);
   }
   return options;
 }
@@ -333,9 +334,17 @@ export function defaultDeps() {
       const rl = createInterface({ input: process.stdin, output: process.stdout });
       try { return await rl.question(question); } finally { rl.close(); }
     },
-    preflight: provider => {
+    githubToken: () => {
+      const result = spawnSync("gh", ["auth", "token"], {
+        encoding: "utf8", windowsHide: true, timeout: 20_000,
+      });
+      return result.status === 0 ? result.stdout.trim() : "";
+    },
+    preflight: (provider, env = {}) => {
       const result = spawnSync(process.execPath, [path.join(root, "scripts", "ai-provider-preflight.mjs"),
-        "--provider", provider, "--diagnostics"], { encoding: "utf8", cwd: root, windowsHide: true, timeout: 20_000 });
+        "--provider", provider, "--diagnostics"], {
+        encoding: "utf8", cwd: root, env: { ...process.env, ...env }, windowsHide: true, timeout: 20_000,
+      });
       let readiness = null;
       try { readiness = JSON.parse(result.stdout); } catch { /* reported as invalid */ }
       return { exitCode: result.status ?? 1, readiness };
@@ -357,6 +366,14 @@ export function defaultDeps() {
 
 function printLocalProviderDiagnostics(deps, provider, exitCode, validReadiness, diagnostics) {
   const { print } = deps;
+  if (provider === "githubcopilot" || provider === "openai-compatible") {
+    print(`Local provider diagnostics: ${LABELS[provider]}; preflight exit ${exitCode}; valid response ${validReadiness}`);
+    for (const entry of Array.isArray(diagnostics) ? diagnostics : []) {
+      if (typeof entry?.stage === "string" && typeof entry?.message === "string") print(`  [${entry.stage}] ${entry.message}`);
+    }
+    print("  Credentials and configuration values are not printed. Readiness is not an inference test.");
+    return;
+  }
   const nativeName = deps.platform === "win32" ? `${provider}.exe` : provider;
   const { found, ignored } = findOnPath(nativeName, deps.env, deps.platform);
   print("");
@@ -394,13 +411,13 @@ async function assertPortFree(deps, port, purpose) {
   ]);
 }
 
-async function installDependencies(deps, relative, label) {
+async function installDependencies(deps, relative, label, env = {}) {
   if (deps.exists(relative === "." ? "node_modules" : path.join(relative, "node_modules"))) {
     if (deps.dependenciesHealthy(relative)) return;
     deps.print(`${label} dependencies are missing or incompatible; restoring from package-lock.json.`);
   }
   deps.print(`Installing ${label} dependencies (this can take a few minutes)...`);
-  const exitCode = await deps.npm(relative === "." ? ["ci"] : ["--prefix", relative, "ci"], {});
+  const exitCode = await deps.npm(relative === "." ? ["ci"] : ["--prefix", relative, "ci"], env);
   if (exitCode !== 0) {
     throw new LaunchError([
       `Installing ${label} dependencies failed (npm ci exited with ${exitCode}).`,
@@ -416,17 +433,19 @@ async function installDependencies(deps, relative, label) {
 
 async function chooseProvider(deps) {
   if (!deps.interactive()) {
-    throw new LaunchError(["Specify --provider azure, --provider claude, or --provider codex for non-interactive startup."]);
+    throw new LaunchError([`Specify --provider (${PROVIDERS.join(", ")}) for non-interactive startup.`]);
   }
   deps.print("Choose your initial AI provider:");
   deps.print("  1. Azure OpenAI / Foundry");
   deps.print("  2. Claude Code - your Claude subscription");
   deps.print("  3. Codex - your ChatGPT subscription");
+  deps.print("  4. OpenAI-compatible / self-hosted - server environment configuration");
+  deps.print("  5. GitHub Copilot - your Copilot subscription");
   for (;;) {
-    const choice = (await deps.ask("Enter 1, 2 or 3: ")).trim();
-    const provider = { 1: "azure", 2: "claude", 3: "codex" }[choice];
+    const choice = (await deps.ask("Enter 1, 2, 3, 4 or 5: ")).trim();
+    const provider = { 1: "azure", 2: "claude", 3: "codex", 4: "openai-compatible", 5: "githubcopilot" }[choice];
     if (provider) return provider;
-    deps.print("Choose 1, 2 or 3.");
+    deps.print("Choose 1, 2, 3, 4 or 5.");
   }
 }
 
@@ -447,11 +466,11 @@ export function typeStrippingProblem(version, typescriptFeature, platform) {
   return null;
 }
 
-async function checkLocalProvider(deps, options, nodeVersion) {
+async function checkLocalProvider(deps, options, nodeVersion, env) {
   const { provider } = options;
   const problem = typeStrippingProblem(nodeVersion, deps.typescriptFeature, deps.platform);
   if (problem) throw new LaunchError(problem);
-  const { exitCode, readiness } = deps.preflight(provider);
+  const { exitCode, readiness } = deps.preflight(provider, env);
   const valid = Boolean(readiness) && readiness.id === provider &&
     typeof readiness.available === "boolean" && typeof readiness.message === "string";
   const ready = exitCode === 0 && valid && readiness.available;
@@ -459,7 +478,11 @@ async function checkLocalProvider(deps, options, nodeVersion) {
   if (!ready) {
     const instructions = provider === "claude"
       ? "Use the official native Claude Code CLI from https://code.claude.com/docs/en/setup, then run 'claude auth login' and choose your Claude subscription."
-      : "Use the official native Codex CLI from https://developers.openai.com/codex/cli, then run 'codex login' and sign in with ChatGPT.";
+      : provider === "codex"
+        ? "Use the official native Codex CLI from https://developers.openai.com/codex/cli, then run 'codex login' and sign in with ChatGPT."
+        : provider === "githubcopilot"
+          ? "Restore root dependencies and sign in with GitHub CLI (gh auth login), or securely supply SDS_GITHUB_TOKEN."
+          : "Configure SDS_AI_BASE_URL and SDS_AI_MODEL in the server environment; only Responses API endpoints are supported.";
     const message = valid ? readiness.message
       : `The readiness helper did not return a valid response (exit ${exitCode}). Check Node.js type-stripping support (${TYPE_STRIPPING_NODE.join(".")}+) and that scripts/ai-provider-preflight.mjs exists.`;
     throw new LaunchError([
@@ -609,7 +632,7 @@ export async function main(argv, deps = defaultDeps()) {
   print("");
   if (options.ai) {
     print("SecureDesignStudio - with AI Design Assistant");
-    print("Use your Azure deployment, Claude subscription, or ChatGPT subscription.");
+    print("Use your Azure deployment, Claude/ChatGPT/GitHub Copilot subscription, or configured Responses API endpoint.");
     print("Prompts and included model context are sent to the provider you choose.");
     print(`See ${BYO_AI_DOC}. Ordinary startup checks do not run inference.`);
   } else {
@@ -659,20 +682,34 @@ export async function main(argv, deps = defaultDeps()) {
   }
 
   if (options.provider !== "azure") {
-    await checkLocalProvider(deps, options, node.version);
+    if (options.provider === "githubcopilot") {
+      if (!options.diagnoseProvider) {
+        await installDependencies(deps, ".", "app", {
+          SDS_GITHUB_TOKEN: undefined, GH_TOKEN: undefined, GITHUB_TOKEN: undefined,
+        });
+      }
+      const token = deps.env.SDS_GITHUB_TOKEN || deps.githubToken();
+      if (!token || token.startsWith("ghp_")) {
+        throw new LaunchError(["GitHub Copilot needs supported GitHub authentication. Sign in with gh auth login or securely supply SDS_GITHUB_TOKEN. Classic personal access tokens are not supported."]);
+      }
+      env.SDS_GITHUB_TOKEN = token;
+    }
+    await checkLocalProvider(deps, options, node.version, env);
     if (options.diagnoseProvider) {
       print("Diagnostics complete. No servers started and no inference requested.");
       return 0;
     }
     await assertPortFree(deps, 5173, "SecureDesignStudio");
-    await installDependencies(deps, ".", "app");
+    if (options.provider !== "githubcopilot") await installDependencies(deps, ".", "app");
     print("");
     print(`Starting SecureDesignStudio at http://localhost:5173/ with the local ${LABELS[options.provider]} bridge.`);
-    print("No Azure Functions host or API package is needed for Claude/Codex.");
-    print("Select a scenario, then choose Review > Design Assistant.");
-    print("Both AI surfaces share the provider selector. Press Ctrl+C to stop.");
+    print("No Azure Functions host or API package is needed for local providers.");
+    print("Choose File > Design with AI to build, or Review > Design Assistant to review a scenario.");
+    print("All AI Assistant tabs share the provider selector. Press Ctrl+C to stop.");
     print("");
-    return deps.npm(["run", "dev:ai:local"], { ...env, SDS_LOCAL_AI_CLI_ONLY: "1" });
+    return deps.npm(["run", "dev:ai:local"], {
+      ...env, SDS_LOCAL_AI_CLI_ONLY: options.provider === "openai-compatible" ? "0" : "1",
+    });
   }
 
   Object.assign(env, await checkAzure(deps, options, node.version));
@@ -682,8 +719,8 @@ export async function main(argv, deps = defaultDeps()) {
   await installDependencies(deps, "api", "API");
   print("");
   print("Starting SecureDesignStudio at http://localhost:5173/");
-  print("Select a scenario, then choose Review > Design Assistant.");
-  print("Initial AI provider: Azure. Both AI surfaces share the provider selector.");
+  print("Choose File > Design with AI to build, or Review > Design Assistant to review a scenario.");
+  print("Initial AI provider: Azure. All AI Assistant tabs share the provider selector.");
   print("Press Ctrl+C to stop the app and the API.");
   print("");
   return deps.npm(["run", "dev:ai"], env);

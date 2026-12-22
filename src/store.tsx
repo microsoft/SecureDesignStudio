@@ -577,8 +577,9 @@ export interface ImportPrivacyManagerSummary {
 interface StoreApi {
   doc: PsDocument;
   documentSessionId: number;
-  prepareThreatModelDesign: (scope?: readonly string[], protocolScope?: readonly string[], authenticationScope?: readonly string[]) => DesignRequestSnapshot;
-  prepareThreatModelDesignPlan: () => ReturnType<typeof buildDesignPlanContext>;
+  /** `newScenario` designs into a new scenario instead of the active one. */
+  prepareThreatModelDesign: (scope?: readonly string[], protocolScope?: readonly string[], authenticationScope?: readonly string[], newScenario?: boolean) => DesignRequestSnapshot;
+  prepareThreatModelDesignPlan: (newScenario?: boolean) => ReturnType<typeof buildDesignPlanContext>;
   applyThreatModelDesign: (result: unknown, expected: DesignRequestSnapshot) => { scenarioId: string | null; changed: boolean; summary: string; warning?: string; partial?: boolean };
   authenticationLibrary: readonly AuthTypeDef[];
   protocolLibrary: readonly ProtocolTypeDef[];
@@ -1378,10 +1379,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
   const [editingEdgeTitleValue, setEditingEdgeTitleValue] = useState("");
   const assistantFindings = useMemo(() => doc.findings ?? [], [doc.findings]);
+  // Equivalent snapshots reconstructed during collaboration must retain their navigation identity.
+  const analysisKey = useMemo(() => JSON.stringify(doc.findingAnalysis), [doc.findingAnalysis]);
   const assistantAnalysis = useMemo<AssistantAnalysisSnapshot | null>(() =>
     doc.findingAnalysis ? { ...doc.findingAnalysis, documentSessionId } : null,
-  [doc.findingAnalysis?.id, doc.findingAnalysis?.scenarioId, doc.findingAnalysis?.scenarioName,
-    doc.findingAnalysis?.createdAt, doc.findingAnalysis?.answer, documentSessionId]);
+  [analysisKey, documentSessionId]);
   const acceptedFindingIds = useMemo(() =>
     new Set(assistantFindings.filter(finding => finding.accepted).map(finding => finding.id)), [assistantFindings]);
   const [assistantFindingLinks, setAssistantFindingLinks] = useState<AssistantFindingLinks | null>(null);
@@ -1592,10 +1594,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [libraries]);
 
   const prepareThreatModelDesign = useCallback((
-    scope?: readonly string[], protocolScope?: readonly string[], authenticationScope?: readonly string[],
+    scope?: readonly string[], protocolScope?: readonly string[], authenticationScope?: readonly string[], newScenario = false,
   ): DesignRequestSnapshot => {
     const current = docRef.current;
-    const scenarioId = current.scenarios.length ? activeScenarioIdRef.current : null;
+    const scenarioId = !newScenario && current.scenarios.length ? activeScenarioIdRef.current : null;
     const catalog = designerCatalog();
     return {
       scenarioId, documentKey: designerDocumentKey(current), catalogKey: JSON.stringify(catalog),
@@ -1606,14 +1608,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
   }, [designerCatalog]);
 
-  const prepareThreatModelDesignPlan = useCallback(() => {
+  const prepareThreatModelDesignPlan = useCallback((newScenario = false) => {
     const current = docRef.current;
-    const scenarioId = current.scenarios.length ? activeScenarioIdRef.current : null;
+    const scenarioId = !newScenario && current.scenarios.length ? activeScenarioIdRef.current : null;
     return buildDesignPlanContext(current, scenarioId, designerCatalog());
   }, [designerCatalog]);
 
   const applyThreatModelDesign = useCallback((result: unknown, expected: DesignRequestSnapshot) => {
-    const current = prepareThreatModelDesign(expected.scope, expected.protocolScope, expected.authenticationScope);
+    const current = prepareThreatModelDesign(expected.scope, expected.protocolScope, expected.authenticationScope,
+      expected.scenarioId === null);
     if (current.scenarioId !== expected.scenarioId || current.documentKey !== expected.documentKey ||
         current.catalogKey !== expected.catalogKey ||
         JSON.stringify(current.context) !== JSON.stringify(expected.context)) {
