@@ -34,7 +34,7 @@ function targetsEqual(
 }
 
 export function ChangesPanel({ embedded = false }: { embedded?: boolean }) {
-  const { inspectorActiveTab, inspectorPresentation, inspectorHostRef, setInspectorActiveTab } = useUiShell();
+  const { inspectorActiveTab, inspectorPresentation, inspectorHostRef, setInspectorActiveTab, openInspector, requestChangeReview } = useUiShell();
   const { visitElement } = useReviewNavigation();
   const {
     doc,
@@ -115,6 +115,18 @@ export function ChangesPanel({ embedded = false }: { embedded?: boolean }) {
     <div className="ps-allcomments ps-allissues ps-diff-panel">
       <header className="ps-allcomments-header">
         <h3>Changes vs previous</h3>
+        {diffChanges.length > 0 && (
+          <button
+            className="ps-diff-ai-review"
+            title="Open AI Analysis and review the security and privacy impact of these changes in the current scenario"
+            onClick={event => {
+              openInspector("assistant", event.currentTarget, { focus: false });
+              requestChangeReview();
+            }}
+          >
+            Review impact with AI
+          </button>
+        )}
         <button
           className="ps-diff-remove"
           title="Discard the loaded comparison (the toolbar Compare button will disappear until you load a new one)"

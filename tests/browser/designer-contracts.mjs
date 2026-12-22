@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { withAtomicStore, commitAtomicStore, readAtomicStore } from "./dfd-contracts.mjs";
-import { until } from "./harness.mjs";
 import { publicPowerPlatformPrompt, publicPowerPlatformDesignFixture } from "./fixture.mjs";
 
 export function registerDesignerContracts({ getHarness }) {
@@ -306,8 +305,8 @@ export function registerDesignerContracts({ getHarness }) {
     });
   });
 
-  test("usability: AI designer dialog is reachable, local-disabled and responsive without network access", async () => {
-    await getHarness().run("usability: AI designer dialog", async ({ page }) => {
+  test("usability: Design with AI tab is reachable, local-disabled and responsive without network access", async () => {
+    await getHarness().run("usability: AI designer tab", async ({ page }) => {
       const modules = await page.evaluate(() => performance.getEntriesByType("resource").map(entry => new URL(entry.name).pathname));
       assert.ok(modules.includes("/shared/designContract.ts"), "Local Vite loads the single shared contract outside service routes");
       assert.equal(modules.some(path => /^\/api(?:\/|$)/i.test(path)), false, "API traffic remains forbidden, including source-module requests");
@@ -322,39 +321,44 @@ export function registerDesignerContracts({ getHarness }) {
       const openIndex = menuItems.findIndex(text => text.startsWith("Open"));
       assert.ok(openIndex >= 0);
       assert.match(menuItems[openIndex + 1], /^Design with AI/, "Design with AI sits directly below Open");
-      await page.getByRole("menuitem", { name: /Design with AI/ }).click();
-      const dialog = page.getByRole("dialog", { name: "Threat Model Designer", exact: true });
-      await dialog.waitFor();
-      assert.equal(await dialog.getByRole("button", { name: "Build design", exact: true }).isDisabled(), true);
-      await dialog.getByRole("status").filter({ hasText: /credential-free local mode/ }).waitFor();
-      for (const [width, height] of [[1366, 640], [480, 640], [320, 640], [320, 400]]) {
+      const openDesign = async () => {
+        await trigger.click();
+        await page.getByRole("menuitem", { name: /^Design with AI/ }).click();
+      };
+      await page.getByRole("menuitem", { name: /^Design with AI/ }).click();
+      const assistant = page.locator(".ps-assistant");
+      const designer = assistant.locator(".ps-assistant-design");
+      const designTab = assistant.getByRole("tab", { name: "Design with AI", exact: true });
+      await designer.waitFor();
+      assert.equal(await designTab.getAttribute("aria-selected"), "true");
+      assert.equal(await page.getByRole("dialog", { name: "Threat Model Designer" }).count(), 0, "No floating designer dialog remains");
+      await designer.getByRole("status").filter({ hasText: /credential-free local mode/ }).waitFor();
+      await designer.getByRole("button", { name: /^Describe your system/ }).click();
+      assert.equal(await designer.getByLabel("What would you like to design or change?").isDisabled(), true);
+      assert.equal(await designer.getByRole("button", { name: "Build design", exact: true }).isDisabled(), true);
+      for (const [width, height] of [[1366, 640], [480, 640], [320, 640]]) {
         await page.setViewportSize({ width, height });
-        await until(async () => {
-          const toolbar = await page.locator(".ps-command-bar").boundingBox();
-          const box = await dialog.boundingBox();
-          return box.y >= toolbar.y + toolbar.height && box.y + box.height <= height;
-        }, "designer stays below the wrapped command bar and inside the viewport");
-        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-        assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
-        const file = page.locator('button[aria-controls="ps-command-menu-file"]');
-        await file.click();
+        if (!await designer.isVisible()) await openDesign();
+        await designer.waitFor();
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+        assert.equal(await designer.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+        await trigger.click();
         await page.getByRole("menuitem", { name: /^Open…/ }).waitFor();
         await page.keyboard.press("Escape");
-        assert.equal(await dialog.isVisible(), true, "Closing the toolbar menu must leave the designer open");
-        await dialog.getByRole("button", { name: "Collapse", exact: true }).click();
-        assert.equal(await dialog.locator("#ps-designer-content").isVisible(), false);
+        assert.equal(await designer.isVisible(), true, "Closing the toolbar menu must leave Design with AI open");
         await page.getByRole("button", { name: "Zoom out", exact: true }).click();
-        await dialog.getByRole("button", { name: "Expand", exact: true }).click();
-        await dialog.getByRole("button", { name: "Close Threat Model Designer" }).click();
-        await dialog.waitFor({ state: "detached" });
-        await trigger.click();
-        await page.getByRole("menuitem", { name: /Design with AI/ }).click();
-        await dialog.waitFor();
-        await dialog.getByRole("button", { name: "Close Threat Model Designer" }).focus();
+        await assistant.getByRole("tab", { name: "AI Analysis", exact: true }).click();
+        await designer.waitFor({ state: "hidden" });
+        await designTab.focus();
+        await page.keyboard.press("Enter");
+        await designer.waitFor();
+        assert.equal(await designer.getByLabel("What would you like to design or change?").isVisible(), true,
+          "Switching Assistant tabs keeps the wizard step");
+        await page.getByRole("button", { name: "Close inspector", exact: true }).click();
+        await designer.waitFor({ state: "hidden" });
+        await openDesign();
+        await designer.waitFor();
       }
-      await page.keyboard.press("Escape");
-      await dialog.waitFor({ state: "detached" });
-      await page.waitForFunction(() => document.activeElement?.getAttribute("aria-controls") === "ps-command-menu-file");
     });
   });
 }

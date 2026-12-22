@@ -22,6 +22,7 @@ const catalog = {
 
 function harness(env = {}, options = {}) {
   const calls = [], files = new Map(), removed = [], logs = [], modelCalls = [], timeouts = [];
+  const copilotClients = [], copilotSessions = [];
   let directory = 0, killed = 0, tokens = 0;
   const fakeProcess = {
     platform: "win32", arch: options.arch ?? "x64", cwd: () => root,
@@ -124,6 +125,39 @@ function harness(env = {}, options = {}) {
     }));
     return child;
   };
+  class FakeCopilotClient {
+    constructor(config) { this.config = config; copilotClients.push(this); }
+    async start() { this.started = true; if (options.copilotStartError) throw options.copilotStartError; }
+    async stop() { this.stopped = true; return options.copilotStopErrors ?? []; }
+    async forceStop() { this.forceStopped = true; }
+    async getAuthStatus() {
+      if (options.copilotAuthError) throw options.copilotAuthError;
+      return options.copilotAuth ?? { isAuthenticated: true, authType: "token" };
+    }
+    async listModels() {
+      this.listedModels = true;
+      if (options.copilotModelsError) throw options.copilotModelsError;
+      return options.copilotModels ?? [];
+    }
+    async createSession(config) {
+      if (options.copilotSessionError) throw options.copilotSessionError;
+      const handlers = new Map();
+      const session = {
+        config, on: (event, handler) => handlers.set(event, handler),
+        async sendAndWait(request, timeout) {
+          session.request = request; session.timeout = timeout;
+          if (options.copilotToolEvent) handlers.get("tool.execution_start")?.({ type: "tool.execution_start" });
+          if (options.copilotSendError) throw options.copilotSendError;
+          if (options.copilotSendHang) return new Promise(() => {});
+          const value = options.output ?? (request.prompt.startsWith("MODE: design-plan") ? plan :
+            request.prompt.startsWith("MODE: design") ? design : result);
+          return options.copilotResponse ?? { data: { content: options.copilotContent ?? JSON.stringify(value) } };
+        },
+      };
+      copilotSessions.push(session);
+      return session;
+    }
+  }
   const modules = new Map();
   const load = file => {
     file = resolve(file);
@@ -142,6 +176,8 @@ function harness(env = {}, options = {}) {
           return { token: "synthetic-token" };
         }
       } };
+      if (name === "@github/copilot-sdk") return { CopilotClient: FakeCopilotClient };
+      if (name === "node:module") return { createRequire: () => require };
       if (name === "node:child_process") return { spawn: fakeSpawn };
       if (name === "node:fs") return { promises: fakeFs };
       if (name === "node:os") return { tmpdir: () => "C:\\synthetic-temp" };
@@ -171,6 +207,7 @@ function harness(env = {}, options = {}) {
   };
   return {
     load: file => load(resolve(root, file)), calls, files, removed, logs, modelCalls, fakeProcess, timeouts,
+    copilotClients, copilotSessions,
     get killed() { return killed; }, get tokens() { return tokens; },
     async invoke(body, { method = "POST", origin = "http://localhost:5173" } = {}) {
       const context = { log: { error: (...values) => logs.push(values) } };
@@ -183,14 +220,14 @@ function harness(env = {}, options = {}) {
 
 test("providers: strict shared capabilities validate complete unique provider identities", () => {
   const contract = harness().load(join("shared", "aiProviders.ts"));
-  assert.deepEqual([...contract.AI_PROVIDER_IDS], ["azure", "claude", "codex", "openai-compatible"]);
+  assert.deepEqual([...contract.AI_PROVIDER_IDS], ["azure", "claude", "codex", "openai-compatible", "githubcopilot"]);
   for (const invalid of [null, "", "Azure", "custom", {}, 0]) assert.equal(contract.isAiProviderId(invalid), false);
   const capabilities = {
     defaultProvider: "codex",
-    providers: ["azure", "claude", "codex", "openai-compatible"].map(id => ({ id, label: id, available: false, message: "Unavailable" })),
+    providers: ["azure", "claude", "codex", "openai-compatible", "githubcopilot"].map(id => ({ id, label: id, available: false, message: "Unavailable" })),
   };
   assert.equal(contract.parseAiProviderCapabilities(capabilities).defaultProvider, "codex");
-  assert.equal(contract.parseAiProviderCapabilities(capabilities).providers.length, 4);
+  assert.equal(contract.parseAiProviderCapabilities(capabilities).providers.length, 5);
   for (const invalid of [
     null, { ...capabilities, extra: true }, { ...capabilities, defaultProvider: "custom" },
     { ...capabilities, providers: capabilities.providers.slice(1) },
@@ -208,8 +245,8 @@ test("providers: hosted remains Azure-only with no CLI execution and no fallback
   assert.equal((await h.invoke(body, { origin: null })).status, 200);
   assert.equal(h.tokens, 1);
   assert.equal(h.modelCalls.length, 1);
-  for (const provider of ["claude", "codex", "openai-compatible", "custom", null]) {
-    assert.equal((await h.invoke({ ...body, provider })).status, ["claude", "codex", "openai-compatible"].includes(provider) ? 403 : 400);
+  for (const provider of ["claude", "codex", "openai-compatible", "githubcopilot", "custom", null]) {
+    assert.equal((await h.invoke({ ...body, provider })).status, ["claude", "codex", "openai-compatible", "githubcopilot"].includes(provider) ? 403 : 400);
   }
   assert.equal(h.calls.length, 0);
   assert.equal(h.modelCalls.length, 1);
@@ -652,14 +689,331 @@ test("providers: local GET checks subscription readiness without inference or cr
   assert.equal(capabilities.providers[0].available, false);
   assert.equal(capabilities.providers[1].available, true);
   assert.equal(capabilities.providers[2].available, true);
+  assert.equal(capabilities.providers[4].id, "githubcopilot");
+  assert.equal(capabilities.providers[4].available, false);
   assert.ok(h.calls.every(call => call.args.includes("--help") || call.args.includes("status") ||
     call.args.includes("list") || call.command.endsWith("powershell.exe")));
   assert.equal(h.tokens, 0); assert.equal(h.modelCalls.length, 0);
   assert.ok(h.timeouts.reduce((sum, value) => sum + value, 0) < 15_000,
     "All sequential readiness subprocess budgets fit the frontend GET timeout");
-  assert.equal(h.files.size, 0); assert.equal(h.removed.length, 2);
+  assert.equal(h.files.size, 0); assert.equal(h.removed.length, 3);
   assert.equal(h.logs.length, 0);
   assert.doesNotMatch(JSON.stringify(response), /synthetic-token|loggedIn|subscriptionType|USERPROFILE/);
+});
+
+test("providers: GitHub Copilot readiness uses SDK authentication without inference", async () => {
+  const token = "ghu_PRIVATE_SYNTHETIC_TOKEN";
+  const h = harness({ SDS_LOCAL_AI: "1", SDS_AI_PROVIDER: "githubcopilot", SDS_GITHUB_TOKEN: token });
+  const response = await h.invoke(undefined, { method: "GET", origin: null });
+  assert.equal(response.status, 200);
+  const provider = response.body.providers.find(item => item.id === "githubcopilot");
+  assert.equal(provider.available, true);
+  assert.match(provider.label, /GitHub Copilot/);
+  assert.match(provider.message, /Model access and quota are checked when requested/);
+  assert.equal(h.copilotClients.length, 1);
+  assert.equal(h.copilotClients[0].config.gitHubToken, token);
+  assert.equal(h.copilotClients[0].config.useLoggedInUser, false);
+  assert.equal(h.copilotClients[0].config.mode, "empty");
+  assert.equal(h.copilotClients[0].started, true);
+  assert.equal(h.copilotClients[0].stopped, true);
+  assert.equal(h.copilotSessions.length, 0);
+  assert.equal(h.modelCalls.length, 0);
+  assert.doesNotMatch(JSON.stringify({ response, logs: h.logs }), /PRIVATE_SYNTHETIC_TOKEN/);
+
+  for (const options of [{ copilotAuth: { isAuthenticated: false } }, { copilotAuthError: new Error(token) }]) {
+    const invalid = harness({ SDS_LOCAL_AI: "1", SDS_GITHUB_TOKEN: token }, options);
+    const status = await invalid.load(join("api", "design-assistant", "localProviders.ts"))
+      .localProviderStatus("githubcopilot");
+    assert.equal(status.available, false);
+    assert.doesNotMatch(JSON.stringify(status), /PRIVATE_SYNTHETIC_TOKEN/);
+    assert.equal(invalid.copilotClients[0].stopped, true);
+  }
+  for (const env of [{ SDS_LOCAL_AI: "1" }, { SDS_LOCAL_AI: "0", SDS_GITHUB_TOKEN: token },
+    { SDS_LOCAL_AI: "1", SDS_GITHUB_TOKEN: `ghp_${"x".repeat(32)}` }]) {
+    const invalid = harness(env);
+    const status = await invalid.load(join("api", "design-assistant", "localProviders.ts"))
+      .localProviderStatus("githubcopilot");
+    assert.equal(status.available, false);
+    assert.equal(invalid.copilotClients.length, 0);
+  }
+});
+
+test("providers: overlapping readiness requests share one check without caching later refreshes", async () => {
+  const h = harness({ SDS_LOCAL_AI: "1", SDS_AI_PROVIDER: "githubcopilot", SDS_GITHUB_TOKEN: "ghu_synthetic" });
+  const check = () => h.invoke(undefined, { method: "GET", origin: null });
+  const [first, second] = await Promise.all([check(), check()]);
+  assert.equal(first.status, 200);
+  assert.deepEqual(second.body, first.body);
+  assert.equal(first.body.providers.find(item => item.id === "githubcopilot").available, true);
+  assert.equal(h.copilotClients.length, 1);
+  await check();
+  assert.equal(h.copilotClients.length, 2);
+});
+
+test("providers: Copilot discovery returns only selectable IDs and names and validates the exact selection again", async () => {
+  const model = { id: "example-1", name: "Example One" };
+  const options = { copilotModels: [
+    { id: "auto", name: "Auto" },
+    { ...model, policy: { state: "enabled", terms: "PRIVATE_TERMS" }, billing: { multiplier: 2 } },
+    { id: "blocked", name: "Blocked", policy: { state: "disabled" } },
+    model,
+  ] };
+  const h = harness({ SDS_LOCAL_AI: "1", SDS_AI_PROVIDER: "githubcopilot", SDS_GITHUB_TOKEN: "ghu_synthetic" }, options);
+  const response = await h.invoke(undefined, { method: "GET" });
+  const contract = h.load(join("shared", "aiProviders.ts"));
+  const copilot = contract.parseAiProviderCapabilities(response.body).providers.find(item => item.id === "githubcopilot");
+  assert.deepEqual(JSON.parse(JSON.stringify(copilot.models)), [model]);
+  assert.doesNotMatch(JSON.stringify(response.body), /PRIVATE_TERMS|multiplier|blocked/);
+  assert.equal(h.copilotSessions.length, 0);
+  const raw = response.body.providers.find(item => item.id === "githubcopilot");
+  for (const invalid of [[model, model], [{ ...model, name: "" }], [{ ...model, extra: true }], "example-1"]) {
+    raw.models = invalid;
+    assert.throws(() => contract.parseAiProviderCapabilities(response.body), /Invalid AI provider/);
+  }
+
+  const request = { mode: "analyze", provider: "githubcopilot", question: "Review", context: {}, modelId: model.id };
+  assert.equal((await h.invoke(request)).status, 200);
+  assert.equal(h.copilotSessions[0].config.model, model.id);
+  assert.deepEqual([...h.copilotSessions[0].config.allowedModels], [model.id]);
+  assert.doesNotMatch(h.copilotSessions[0].request.prompt, /example-1/);
+  options.copilotModels = [];
+  const stale = await h.invoke(request);
+  assert.equal(stale.status, 400);
+  assert.match(stale.body.error, /Refresh providers/);
+  assert.equal(h.copilotSessions.length, 1, "A stale model must not start another session");
+  assert.ok(h.copilotClients.every(client => client.stopped));
+});
+
+test("providers: discovery failures leave the Copilot default usable but never substitute it for a chosen model", async () => {
+  const h = harness({ SDS_LOCAL_AI: "1", SDS_AI_PROVIDER: "githubcopilot", SDS_GITHUB_TOKEN: "ghu_synthetic" },
+    { copilotModelsError: new Error("PRIVATE_DISCOVERY_ERROR") });
+  const response = await h.invoke(undefined, { method: "GET" });
+  const provider = response.body.providers.find(item => item.id === "githubcopilot");
+  assert.equal(provider.available, true);
+  assert.match(provider.message, /Refresh providers/);
+  const request = { mode: "analyze", question: "Review", context: {} };
+  const failed = await h.invoke({ ...request, modelId: "example-1" });
+  assert.equal(failed.status, 502);
+  assert.doesNotMatch(JSON.stringify([response, failed, h.logs]), /PRIVATE_DISCOVERY_ERROR/);
+  assert.equal(h.copilotSessions.length, 0);
+  assert.equal((await h.invoke(request)).status, 200);
+  assert.equal(h.copilotClients.at(-1).listedModels, undefined);
+  assert.equal(h.copilotSessions[0].config.model, undefined);
+  assert.equal(h.copilotSessions[0].config.allowedModels, undefined);
+});
+
+test("providers: model overrides are restricted to local GitHub Copilot", async () => {
+  const request = { mode: "analyze", question: "Review", context: {}, modelId: "example-1" };
+  const h = harness({ SDS_LOCAL_AI: "1", SDS_AI_PROVIDER: "githubcopilot", SDS_GITHUB_TOKEN: "ghu_synthetic" });
+  for (const override of [{ provider: "codex" }, { provider: "azure" },
+    { modelId: "" }, { modelId: " " }, { modelId: 1 }, { modelId: "x".repeat(129) }]) {
+    assert.equal((await h.invoke({ ...request, ...override })).status, 400);
+  }
+  assert.equal(h.copilotClients.length, 0);
+  assert.equal(h.calls.length, 0);
+  assert.equal((await harness().invoke(request)).status, 400);
+});
+
+test("providers: the shared GitHub Copilot model choice pins design and chat requests", async () => {
+  const env = { SDS_LOCAL_AI: "1", SDS_AI_PROVIDER: "githubcopilot", SDS_GITHUB_TOKEN: "ghu_synthetic" };
+  const models = [{ id: "example-1", name: "Example One" }];
+  const h = harness(env, { output: design, copilotModels: models });
+  const response = await h.invoke({ mode: "design", question: "Synthetic", context: { catalog }, history: [], modelId: "example-1" });
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.equal(h.copilotSessions.at(-1).config.model, "example-1");
+  assert.deepEqual([...h.copilotSessions.at(-1).config.allowedModels], ["example-1"]);
+  const chat = harness(env, { copilotModels: models });
+  assert.equal((await chat.invoke({ mode: "chat", question: "Synthetic", context: {}, modelId: "example-1" })).status, 200);
+  assert.equal(chat.copilotSessions.at(-1).config.model, "example-1");
+});
+
+test("providers: GitHub Copilot uses an isolated tool-free SDK session and strict schema", async () => {
+  const token = "ghu_PRIVATE_SYNTHETIC_TOKEN";
+  const h = harness({ SDS_LOCAL_AI: "1", SDS_AI_PROVIDER: "githubcopilot", SDS_GITHUB_TOKEN: token }, { output: design });
+  const response = await h.invoke({ mode: "design", question: "Synthetic", context: { catalog }, history: [] });
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.deepEqual(JSON.parse(JSON.stringify(response.body)), design);
+  const client = h.copilotClients[0], session = h.copilotSessions[0];
+  assert.equal(client.config.mode, "empty");
+  assert.equal(client.config.useLoggedInUser, false);
+  assert.equal(client.config.gitHubToken, token);
+  assert.equal(client.config.env.SDS_GITHUB_TOKEN, undefined);
+  assert.equal(client.config.env.GITHUB_TOKEN, undefined);
+  assert.equal(client.config.env.GH_TOKEN, undefined);
+  assert.match(client.config.baseDirectory, /copilot-home$/);
+  assert.equal(session.config.workingDirectory, join(dirname(client.config.baseDirectory), "work"));
+  assert.equal(session.config.availableTools.length, 0);
+  assert.equal(Object.keys(session.config.mcpServers).length, 0);
+  assert.equal(session.config.customAgents.length, 0);
+  assert.equal(session.config.includedBuiltinAgents.length, 0);
+  assert.equal(session.config.enableConfigDiscovery, false);
+  assert.equal(session.config.skipCustomInstructions, true);
+  assert.equal(session.config.enableSkills, false);
+  assert.equal(session.config.enableExperimentalMode, false);
+  assert.equal(session.config.requestExtensions, false);
+  assert.equal(session.config.requestCanvasRenderer, false);
+  assert.equal(session.config.systemMessage.mode, "replace");
+  assert.match(session.config.systemMessage.content, /tool-free structured-response request/);
+  assert.equal(session.config.hooks.onPreToolUse().permissionDecision, "deny");
+  assert.equal(session.config.onPermissionRequest().kind, "denied-no-approval-rule-and-could-not-request-from-user");
+  assert.match(session.request.prompt, /^MODE: design/);
+  assert.equal(session.request.responseSchema.type, "object");
+  assert.ok(session.timeout <= 80_000);
+  assert.equal(client.stopped, true);
+  assert.ok(h.removed.length > 0);
+  assert.equal(h.modelCalls.length, 0);
+  assert.doesNotMatch(JSON.stringify({ logs: h.logs, response }), /PRIVATE_SYNTHETIC_TOKEN/);
+});
+
+test("providers: Copilot default generates validated security requirements with the hand-off schema", async () => {
+  const output = {
+    answer: "Protect the synthetic API.",
+    requirements: [{
+      id: "SR-1", title: "Authenticate requests", category: "Authentication", priority: "must",
+      statement: "The API MUST authenticate requests.", rationale: "Only authorized callers may use it.",
+      acceptanceCriteria: ["Unauthenticated requests receive 401."], verification: ["Integration test."],
+      references: [{ kind: "node", id: "n_api" }],
+    }],
+    openQuestions: [], assumptions: [],
+  };
+  const h = harness({ SDS_LOCAL_AI: "1", SDS_AI_PROVIDER: "githubcopilot", SDS_GITHUB_TOKEN: "ghu_synthetic" }, { output });
+  const response = await h.invoke({
+    mode: "handoff", question: "Generate security requirements",
+    context: { nodes: [{ id: "n_api", title: "Synthetic API" }], securityState: { issues: [], findings: [], workItems: [] } },
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.equal(response.body.requirements[0].references[0].label, "Synthetic API");
+  assert.deepEqual([...response.body.requirements[0].acceptanceCriteria], output.requirements[0].acceptanceCriteria);
+  const session = h.copilotSessions[0];
+  assert.equal(session.config.model, undefined, "Keep the user's default-model selection");
+  assert.ok(session.request.responseSchema.required.includes("requirements"));
+  assert.ok(session.request.responseSchema.properties.requirements.items.required.includes("verification"));
+  assert.match(session.request.prompt, /^MODE: handoff/);
+  assert.equal(h.modelCalls.length, 0, "Never fall back to another provider");
+});
+
+test("providers: invalid Copilot hand-offs report safe JSON and field errors instead of provider failures", async () => {
+  const secret = "PRIVATE_MODEL_CONTENT";
+  const output = {
+    answer: "Synthetic requirements",
+    requirements: [{
+      id: "SR-1", title: "Protect requests", category: "Authentication", priority: "must",
+      statement: "The API MUST authenticate requests.", rationale: "",
+      acceptanceCriteria: ["Return 401."], verification: ["Integration test."], references: [],
+    }],
+    openQuestions: [], assumptions: [],
+  };
+  for (const debug of [false, true]) {
+    for (const [options, expected] of [
+      [{ copilotContent: `{"answer":"${secret}` }, /invalid or incomplete security-requirements JSON/],
+      [{ output: { ...output, requirements: [{ ...output.requirements[0], title: secret.repeat(20) }] } },
+        /requirement 1 title.*maximum 300 characters/],
+      [{ output: { ...output, requirements: [{ ...output.requirements[0], verification: secret }] } },
+        /requirement 1 verification.*maximum 20 entries/],
+      [{ output: { ...output, [secret]: true } }, /invalid object or unsupported field/],
+    ]) {
+      const h = harness({
+        SDS_LOCAL_AI: "1", SDS_AI_PROVIDER: "githubcopilot", SDS_GITHUB_TOKEN: "ghu_synthetic",
+        ...(debug ? { SDS_AI_DEBUG: "1" } : {}),
+      }, options);
+      const response = await h.invoke({ mode: "handoff", question: "Generate security requirements", context: {} });
+      assert.equal(response.status, 502);
+      assert.match(response.body.error, expected);
+      assert.match(response.body.error, /No changes were applied.*\[response-validation\]/);
+      assert.doesNotMatch(JSON.stringify({ response, logs: h.logs }), new RegExp(secret));
+      assert.equal(h.copilotSessions.length, 1, "Do not silently retry or change the model");
+      assert.equal(h.modelCalls.length, 0, "Do not fall back");
+    }
+  }
+});
+
+test("providers: Copilot review sends a portable structured schema and still caps returned findings", async () => {
+  const findings = Array.from({ length: 26 }, (_, index) => ({
+    id: `synthetic-${index}`, category: "Synthetic", severity: "low", title: "Synthetic finding",
+    rationale: "Synthetic evidence", recommendation: "Synthetic mitigation", references: [],
+  }));
+  const notes = { openQuestions: ["Who approves changes?"], coverageNotes: ["External client reviewed as an endpoint only."] };
+  const h = harness({ SDS_LOCAL_AI: "1", SDS_AI_PROVIDER: "githubcopilot", SDS_GITHUB_TOKEN: "ghu_synthetic" },
+    { output: { ...result, findings, ...notes } });
+  const response = await h.invoke({ mode: "analyze", question: "Synthetic review", context: {} });
+  assert.equal(response.status, 200);
+  const schema = h.copilotSessions[0].request.responseSchema;
+  assert.equal(schema.properties.findings.maxItems, undefined);
+  assert.match(schema.properties.findings.description, /at most 25 findings/);
+  assert.equal(schema.properties.findings.items.additionalProperties, false);
+  for (const key of Object.keys(notes)) {
+    assert.ok(schema.required.includes(key));
+    assert.equal(schema.properties[key].items.type, "string");
+    assert.deepEqual([...response.body[key]], notes[key]);
+  }
+  assert.equal(response.body.findings.length, 25);
+  assert.equal(response.body.findings.at(-1).id, "synthetic-24");
+  assert.equal(response.body.findingsTruncated, true);
+  const chat = await h.invoke({ mode: "chat", question: "Synthetic chat", context: {} });
+  assert.equal(chat.status, 200);
+  assert.equal(h.copilotSessions[1].request.responseSchema.properties.openQuestions, undefined);
+  assert.equal(chat.body.openQuestions, undefined);
+  assert.equal(chat.body.coverageNotes, undefined);
+});
+
+test("providers: analysis notes must be plain text lists and truncation is determined by the server", async () => {
+  const output = { ...result, openQuestions: [], coverageNotes: [], findingsTruncated: true };
+  const h = harness({ SDS_LOCAL_AI: "1", SDS_AI_PROVIDER: "githubcopilot", SDS_GITHUB_TOKEN: "ghu_synthetic" }, { output });
+  const analyze = () => h.invoke({ mode: "analyze", question: "Review", context: {} });
+  const valid = await analyze();
+  assert.equal(valid.status, 200);
+  assert.equal(valid.body.findingsTruncated, undefined);
+  for (const malformed of ["not a list", [{ text: "question" }], [""], ["x".repeat(2_001)]]) {
+    output.openQuestions = malformed;
+    const response = await analyze();
+    assert.equal(response.status, 500);
+    assert.match(response.body.error, /No changes were applied/);
+  }
+});
+
+test("providers: GitHub Copilot rejects tool events, malformed responses and SDK failures", async () => {
+  const env = { SDS_LOCAL_AI: "1", SDS_AI_PROVIDER: "githubcopilot", SDS_GITHUB_TOKEN: "ghu_PRIVATE_SYNTHETIC_TOKEN" };
+  for (const [options, expectedStatus] of [
+    [{ copilotToolEvent: true }, 502],
+    [{ copilotContent: "not JSON" }, 500],
+    [{ copilotContent: "" }, 502],
+    [{ copilotContent: "x".repeat(1_000_001) }, 502],
+    [{ copilotSendError: new Error("PRIVATE_SDK_FAILURE") }, 502],
+    [{ copilotSendHang: true, fastTimeout: true }, 504],
+  ]) {
+    const h = harness(env, options);
+    const response = await h.invoke({ mode: "chat", question: "Synthetic", context: {} });
+    assert.equal(response.status, expectedStatus);
+    assert.doesNotMatch(JSON.stringify({ logs: h.logs, response }), /PRIVATE_/);
+    assert.equal(h.modelCalls.length, 0);
+    assert.equal(h.copilotClients[0].stopped, true);
+  }
+});
+
+test("providers: Copilot reports sanitized SDK failure stages without masking the original failure", async () => {
+  const secret = "PRIVATE_SDK_PAYLOAD";
+  const env = { SDS_LOCAL_AI: "1", SDS_AI_PROVIDER: "githubcopilot", SDS_GITHUB_TOKEN: "ghu_synthetic", SDS_AI_DEBUG: "1" };
+  for (const [options, message, forceStopped] of [
+    [{ copilotSessionError: new Error(`Request session.create failed: 403 Forbidden ${secret}`),
+      copilotStopErrors: [new Error(secret)] }, /session creation failed\. GitHub denied access/, true],
+    [{ copilotSendError: Object.assign(new Error(secret), {
+      data: { statusCode: 400, providerErrorCode: "invalid_json_schema", message: secret },
+    }) }, /structured request failed\. The model route could not return the required structured output\. Choose a different GitHub Copilot model from Model above the AI Assistant tabs, then retry\./, false],
+    [{ copilotSendError: Object.assign(new Error(secret), {
+      data: { errorType: "quota", statusCode: 402, message: secret },
+    }) }, /structured request failed\. Check your Copilot usage limits/, false],
+    [{ copilotStopErrors: [new Error(secret)] }, /runtime shutdown reported cleanup errors/, true],
+  ]) {
+    const h = harness(env, options);
+    const response = await h.invoke({ mode: "analyze", question: "Synthetic review", context: {} });
+    assert.equal(response.status, 502);
+    assert.match(response.body.error.split("\n")[0], message);
+    assert.match(response.body.error, /AI debug trace:\n\[githubcopilot\] runtime startup started/);
+    assert.doesNotMatch(JSON.stringify({ response, logs: h.logs }), new RegExp(secret));
+    assert.equal(Boolean(h.copilotClients[0].forceStopped), forceStopped);
+    assert.equal(h.modelCalls.length, 0);
+    assert.equal(h.removed.length, 1);
+  }
 });
 
 test("providers: Vite CLI-only mode disables Azure and rejects explicit Azure requests", async () => {

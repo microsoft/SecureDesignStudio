@@ -24,7 +24,9 @@ const finding = {
   guidanceReferences: [{ typeId: "synthetic", definitionSource: "saved", revision: 3,
     updatedOn: "2026-11-19", sources: ["https://example.invalid/reference"] }],
 };
-const analysis = { scenarioId: "s_missing", scenarioName: "Original scenario", createdAt: 1234, answer: "Original answer" };
+const analysis = { scenarioId: "s_missing", scenarioName: "Original scenario", createdAt: 1234, answer: "Original answer",
+  nodeCount: 3, flowCount: 2, findingsTruncated: true, openQuestions: ["How long is data retained?"],
+  coverageNotes: ["Only the original scenario was reviewed."] };
 const fixture = () => normalizeDoc({ ...emptyDocument(), findings: [finding], findingAnalysis: analysis });
 
 test("saved findings: optional legacy state, complete exact records and unavailable references round-trip", () => {
@@ -59,6 +61,9 @@ test("saved findings: malformed review state rejects rather than discarding auth
     doc => { doc.findings[0].guidanceReferences[0].revision = -1; },
     doc => { doc.findingAnalysis = null; },
     doc => { doc.findingAnalysis.scenarioId = ""; },
+    doc => { doc.findingAnalysis.nodeCount = -1; },
+    doc => { doc.findingAnalysis.flowCount = 0.5; },
+    doc => { doc.findingAnalysis.findingsTruncated = "false"; },
     ...[-1, NaN, Infinity, "1234", 1e30].map(value => doc => { doc.findingAnalysis.createdAt = value; }),
   ];
   for (const change of changes) {

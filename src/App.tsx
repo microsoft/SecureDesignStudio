@@ -10,6 +10,7 @@ import { BreachSimulationProvider } from "./breachSimulation";
 import { LibrarySummary } from "./components/LibraryDetails";
 import { SERVICES } from "./services";
 import { AiProviderProvider } from "./aiProvider";
+import { DiagramPreviewOverlay } from "./components/DiagramPreview";
 import "./styles.css";
 
 // Auto-join a collaborative session in collaboration-enabled builds when the
@@ -84,6 +85,7 @@ function AppShell() {
       >
         <div className="ps-canvas">
           <MainView />
+          <DiagramPreviewOverlay />
           {!inspectorVisible && (
             <button
               ref={reopenInspectorRef}

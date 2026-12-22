@@ -3,18 +3,19 @@
     Starts SecureDesignStudio with the optional AI Design Assistant enabled.
 
 .DESCRIPTION
-    Same app as Start-SecureDesignStudio.ps1. Claude, Codex and explicitly chosen
-    OpenAI-compatible endpoints use a local Vite bridge; Azure uses the local
-    Azure Functions host. Choose once here, switch in SDS.
+    Same app as Start-SecureDesignStudio.ps1. Claude, Codex, GitHub Copilot and
+    explicitly chosen OpenAI-compatible endpoints use a local Vite bridge;
+    Azure uses the local Azure Functions host. Choose once here, switch in SDS.
 
     This is bring-your-own-AI: no AI account ships with the app. Azure needs
     your authorized endpoint/deployment and Entra identity. Claude/Codex need
-    their official CLI and consumer subscription sign-in, not Azure credentials.
+    their official CLI and subscription sign-in; GitHub Copilot uses the official
+    SDK and GitHub CLI credentials.
 
     See docs/bring-your-own-ai.md for provider setup and data handling.
 
 .PARAMETER Provider
-    Initial AI provider: Azure, Claude, Codex or OpenAICompatible. Omit for a menu.
+    Initial AI provider: Azure, Claude, Codex, GitHubCopilot or OpenAICompatible. Omit for a menu.
     Non-interactive callers must specify the provider.
 
 .PARAMETER SkipAuthCheck
@@ -26,7 +27,7 @@
     missing data-plane role, a rotated client IP, or a wrong deployment name.
 
 .PARAMETER DiagnoseProvider
-    Check Claude/Codex readiness, or OpenAI-compatible server configuration only.
+    Check Claude/Codex/GitHub Copilot readiness, or OpenAI-compatible server configuration only.
     Does not install dependencies, start servers, or run inference.
 
 .PARAMETER DebugAI
@@ -49,7 +50,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet("Azure", "Claude", "Codex", "OpenAICompatible")]
+    [ValidateSet("Azure", "Claude", "Codex", "GitHubCopilot", "OpenAICompatible")]
     [string]$Provider,
     [switch]$SkipAuthCheck,
     [switch]$VerifyEndpoint,
@@ -68,7 +69,7 @@ $byoAiDoc = "docs\bring-your-own-ai.md"
 
 Write-Host ""
 Write-Host "SecureDesignStudio - with AI Design Assistant" -ForegroundColor Cyan
-Write-Host "Use your Azure deployment, Claude/ChatGPT subscription, or explicitly configured Responses API endpoint." -ForegroundColor DarkGray
+Write-Host "Use your Azure deployment, Claude/ChatGPT/GitHub Copilot subscription, or explicitly configured Responses API endpoint." -ForegroundColor DarkGray
 Write-Host "Prompts and included model context are sent to the provider you choose." -ForegroundColor DarkGray
 Write-Host "See $byoAiDoc. Ordinary startup checks do not run inference." -ForegroundColor DarkGray
 Write-Host ""
@@ -89,7 +90,7 @@ if (-not (Test-Path -LiteralPath "package.json")) {
 
 if (-not $Provider) {
     if (-not (Test-LauncherInteractive)) {
-        Write-SetupError @("Specify -Provider Azure, Claude, Codex, or OpenAICompatible for non-interactive startup.")
+        Write-SetupError @("Specify -Provider Azure, Claude, Codex, GitHubCopilot, or OpenAICompatible for non-interactive startup.")
         exit 1
     }
     Write-Host "Choose your initial AI provider:"
@@ -97,10 +98,11 @@ if (-not $Provider) {
     Write-Host "  2. Claude Code - your Claude subscription"
     Write-Host "  3. Codex - your ChatGPT subscription"
     Write-Host "  4. OpenAI-compatible / self-hosted - server environment configuration"
+    Write-Host "  5. GitHub Copilot - your Copilot subscription"
     do {
-        $choice = Read-Host "Enter 1, 2, 3 or 4"
-        $Provider = switch ($choice) { "1" { "Azure" } "2" { "Claude" } "3" { "Codex" } "4" { "OpenAICompatible" } }
-        if (-not $Provider) { Write-Host "Choose 1, 2, 3 or 4." -ForegroundColor Yellow }
+        $choice = Read-Host "Enter 1, 2, 3, 4 or 5"
+        $Provider = switch ($choice) { "1" { "Azure" } "2" { "Claude" } "3" { "Codex" } "4" { "OpenAICompatible" } "5" { "GitHubCopilot" } }
+        if (-not $Provider) { Write-Host "Choose 1, 2, 3, 4 or 5." -ForegroundColor Yellow }
     } until ($Provider)
 }
 if ($SkipAuthCheck -and $Provider -ne "Azure") {
@@ -108,11 +110,11 @@ if ($SkipAuthCheck -and $Provider -ne "Azure") {
     exit 1
 }
 if ($VerifyEndpoint -and $Provider -ne "Azure") {
-    Write-SetupError @("-VerifyEndpoint currently probes Azure only. Claude/Codex startup verifies sign-in without consuming inference.")
+    Write-SetupError @("-VerifyEndpoint currently probes Azure only. Claude/Codex/GitHub Copilot startup verifies sign-in without consuming inference.")
     exit 1
 }
 if ($DiagnoseProvider -and $Provider -eq "Azure") {
-    Write-SetupError @("-DiagnoseProvider applies to Claude, Codex and OpenAICompatible. Use -VerifyEndpoint for Azure.")
+    Write-SetupError @("-DiagnoseProvider applies to Claude, Codex, GitHubCopilot and OpenAICompatible. Use -VerifyEndpoint for Azure.")
     exit 1
 }
 $env:SDS_AI_PROVIDER = if ($Provider -eq "OpenAICompatible") { "openai-compatible" } else { $Provider.ToLowerInvariant() }
@@ -127,6 +129,45 @@ if ($DebugAIContent) {
 $nodeVersion = Assert-NodeToolchain -NoInstallOffer:$DiagnoseProvider
 if ($nodeVersion) {
     Write-Host "Node.js $nodeVersion" -ForegroundColor DarkGray
+}
+
+if ($Provider -eq "GitHubCopilot" -and -not $DiagnoseProvider) {
+    $configuredGithubToken = $env:SDS_GITHUB_TOKEN
+    Remove-Item Env:SDS_GITHUB_TOKEN -ErrorAction SilentlyContinue
+    try {
+        Install-ProjectDependencies -RelativePath "." -Label "app"
+    } finally {
+        if ($configuredGithubToken) { $env:SDS_GITHUB_TOKEN = $configuredGithubToken }
+    }
+}
+
+if ($Provider -eq "GitHubCopilot") {
+    if (-not $env:SDS_GITHUB_TOKEN) {
+        $gh = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $gh -or -not $gh.Source) {
+            Write-SetupError @("GitHub Copilot needs GitHub authentication. Sign in with GitHub CLI (`gh auth login`) or set SDS_GITHUB_TOKEN securely in this process.")
+            exit 1
+        }
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $env:SDS_GITHUB_TOKEN = (& $gh.Source auth token 2>$null | Out-String).Trim()
+            $ghExitCode = $LASTEXITCODE
+        } catch {
+            $ghExitCode = 1
+        } finally {
+            $ErrorActionPreference = $previous
+        }
+        if ($ghExitCode -ne 0 -or -not $env:SDS_GITHUB_TOKEN) {
+            Remove-Item Env:SDS_GITHUB_TOKEN -ErrorAction SilentlyContinue
+            Write-SetupError @("GitHub CLI authentication could not provide a token. Run `gh auth login` or configure SDS_GITHUB_TOKEN securely.")
+            exit 1
+        }
+    }
+    if ($env:SDS_GITHUB_TOKEN.StartsWith("ghp_")) {
+        Write-SetupError @("GitHub Copilot does not accept classic GitHub personal access tokens. Run `gh auth login` or configure a supported token.")
+        exit 1
+    }
 }
 
 if ($Provider -ne "Azure") {
@@ -149,6 +190,8 @@ if ($Provider -ne "Azure") {
             "Use the official native Claude Code CLI from https://code.claude.com/docs/en/setup, then run 'claude auth login' and choose your Claude subscription."
         } elseif ($Provider -eq "Codex") {
             "Use the official native Codex CLI from https://developers.openai.com/codex/cli, then run 'codex login' and sign in with ChatGPT."
+        } elseif ($Provider -eq "GitHubCopilot") {
+            "Install the root app dependencies, then authenticate with GitHub CLI (`gh auth login`) or set SDS_GITHUB_TOKEN securely."
         } else {
             "Set SDS_AI_BASE_URL and SDS_AI_MODEL, and optionally SDS_AI_API_KEY in the server environment. Only Responses API endpoints are supported."
         }
@@ -172,7 +215,9 @@ if ($Provider -ne "Azure") {
 
 if ($Provider -ne "Azure") {
     Assert-PortFree -Port 5173 -Purpose "SecureDesignStudio"
-    Install-ProjectDependencies -RelativePath "." -Label "app"
+    if ($Provider -ne "GitHubCopilot") {
+        Install-ProjectDependencies -RelativePath "." -Label "app"
+    }
 
     Write-Host ""
     Write-SetupStep "Starting SecureDesignStudio at http://localhost:5173/ with the local $Provider bridge."

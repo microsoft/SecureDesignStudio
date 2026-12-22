@@ -7,15 +7,22 @@ import { formatGuidanceReferences } from "../aiDesignGuidance";
 import { assertAiRequestBudget } from "../../shared/aiDesignGuidance";
 import {
   askDesignAssistant,
+  askDeveloperHandoff,
   type AssistantFinding,
   type AssistantMode,
   type AssistantReference,
   type AssistantResponse,
 } from "../designAssistant";
+import { buildChangeReviewContext, buildHandoffSecurityState } from "../aiWorkflowContext";
+import { handoffFileName, renderHandoffMarkdown, type DeveloperHandoff } from "../../shared/workflowContract";
+import { downloadBlob } from "../reportExport";
 import { useUiShell } from "../uiShell";
 import { reviewElementExists, useReviewNavigation, type ReviewSource } from "../reviewNavigation";
 import { useAiProvider } from "../aiProvider";
 import { AiProviderSelector } from "./AiProviderSelector";
+import { AnalysisSnapshot } from "./AnalysisSnapshot";
+import { CopilotModelPicker, useCopilotModel } from "./CopilotModelPicker";
+import { DesignWizard } from "./DesignWizard";
 import {
   useBreachSimulation,
   type BreachSimulationPlan,
@@ -60,6 +67,15 @@ function messageId(): string {
 
 const SEVERITY_SCORE = { critical: 92, high: 76, medium: 54, low: 28 } as const;
 const SEVERITY_ORDER = { critical: 4, high: 3, medium: 2, low: 1 } as const;
+// Survives panel remounts so an earlier Changes-panel request is never replayed.
+let handledChangeReviewRequest = 0;
+let handledDesignRequest = 0;
+type PanelMode = AssistantMode | "design";
+const PANEL_MODES: ReadonlyArray<{ id: PanelMode; label: string }> = [
+  { id: "analyze", label: "AI Analysis" },
+  { id: "design", label: "Design with AI" },
+  { id: "chat", label: "Chat" },
+];
 
 function buildConnectedPath(
   finding: AssistantFinding,
@@ -122,22 +138,27 @@ export function DesignAssistantPanel({
     assistantAnalysis,
     saveAssistantReview,
     setAssistantFindingLinks,
+    diffChanges,
+    diffFileName,
   } = useStore();
-  const { openInspector, endReviewNavigation, setFindingDetail } = useUiShell();
+  const { openInspector, endReviewNavigation, setFindingDetail, changeReviewRequest, designRequest, setDesignSessionOpen, setDiagramPreview } = useUiShell();
   const { visitElement } = useReviewNavigation();
   const simulation = useBreachSimulation();
-  const [mode, setMode] = useState<AssistantMode>("analyze");
+  const [mode, setMode] = useState<PanelMode>("analyze");
+  const [analysisModel, setAnalysisModel] = useState("");
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [handoff, setHandoff] = useState<{ result: DeveloperHandoff; markdown: string; fileName: string; scenarioId: string } | null>(null);
+  const [handoffNotice, setHandoffNotice] = useState("");
   const abortRef = useRef<AbortController | null>(null);
   const reviewSession = `${documentSessionId}:${collab.room ?? ""}`;
   const sessionRef = useRef(reviewSession);
   const analysisRoot = useRef<HTMLDivElement>(null);
   const conversationRoot = useRef<HTMLDivElement>(null);
   const conversationScroll = useRef(0);
-  const modeScroll = useRef({ analyze: 0, chat: 0 });
+  const modeScroll = useRef<Record<PanelMode, number>>({ analyze: 0, chat: 0, design: 0 });
   useLayoutEffect(() => {
     if (sessionRef.current === reviewSession) return;
     sessionRef.current = reviewSession;
@@ -146,8 +167,10 @@ export function DesignAssistantPanel({
     setBusy(false);
     setMessages([]);
     setQuestion("");
+    setHandoff(null);
+    setDiagramPreview(null);
     setAssistantFindingLinks(null);
-    modeScroll.current = { analyze: 0, chat: 0 };
+    modeScroll.current = { analyze: 0, chat: 0, design: 0 };
     conversationScroll.current = 0;
     simulation.reset();
     setError(null);
@@ -212,6 +235,8 @@ export function DesignAssistantPanel({
   }, [visible, activeScenario, doc, selection, authenticationCatalog, classificationDefinitions, nodeTypeCatalog, protocolLibrary]);
   const context = contextState.context;
   const assistantUnavailable = !aiProvider.ready || !context;
+  const copilotModel = useCopilotModel(analysisModel);
+  const modelUnavailable = copilotModel.unavailable;
 
   const referenceExists = (reference: AssistantReference) => reviewElementExists(doc, reference);
 
@@ -223,9 +248,9 @@ export function DesignAssistantPanel({
     visitElement(reference, { source, trigger });
   };
 
-  const runRequest = async (requestMode: AssistantMode, prompt: string) => {
+  const runRequest = async (requestMode: AssistantMode, prompt: string, extraContext?: Record<string, unknown>) => {
     const trimmed = prompt.trim();
-    if (!trimmed || busy || !activeScenario || !context || !aiProvider.ready) return null;
+    if (!trimmed || busy || !activeScenario || !context || !aiProvider.ready || modelUnavailable) return null;
     const finishRequest = aiProvider.beginRequest();
     const requestSession = sessionRef.current;
     const requestedScenario = { id: activeScenario.id, name: activeScenario.name };
@@ -246,7 +271,9 @@ export function DesignAssistantPanel({
     const timer = window.setTimeout(() => controller.abort(), 100_000);
     try {
       const response: AssistantResponse = await askDesignAssistant(
-        { mode: requestMode, question: trimmed, context, ...(__PS_LOCAL_AI__ ? { provider: aiProvider.provider } : {}) },
+        { mode: requestMode, question: trimmed, context: extraContext ? { ...context, ...extraContext } : context,
+          ...(__PS_LOCAL_AI__ ? { provider: aiProvider.provider } : {}),
+          ...(copilotModel.modelId ? { modelId: copilotModel.modelId } : {}) },
         controller.signal,
       );
       if (controller.signal.aborted || abortRef.current !== controller || sessionRef.current !== requestSession) return null;
@@ -264,6 +291,9 @@ export function DesignAssistantPanel({
         saveAssistantReview(response.findings, {
           scenarioId: requestedScenario.id, scenarioName: requestedScenario.name,
           createdAt: Date.now(), answer: response.answer,
+          nodeCount: context.nodes.length, flowCount: context.edges.length,
+          openQuestions: response.openQuestions, coverageNotes: response.coverageNotes,
+          findingsTruncated: response.findingsTruncated,
         }, doc);
         endReviewNavigation("assistant", "The AI review changed. Its previous return context is no longer available.");
         setAssistantFindingLinks(null);
@@ -333,9 +363,100 @@ export function DesignAssistantPanel({
     openInspector("work");
   };
 
+  const changeReview = useMemo(
+    () => activeScenario ? buildChangeReviewContext(diffChanges, activeScenario.id, diffFileName) : null,
+    [diffChanges, diffFileName, activeScenario?.id],
+  );
+
+  const reviewChanges = () => {
+    if (!changeReview) return;
+    void runRequest(
+      "analyze",
+      "Review the security and privacy impact of the changes since the previous version of this threat model.",
+      { changeReview },
+    );
+  };
+
+  useEffect(() => {
+    if (!visible || changeReviewRequest <= handledChangeReviewRequest) return;
+    handledChangeReviewRequest = changeReviewRequest;
+    setMode("analyze");
+    if (!changeReview) setError("No loaded changes apply to the current scenario. Choose the scenario to review, then try again.");
+    else if (assistantUnavailable || busy || modelUnavailable) setError("AI change review cannot start yet. Check the AI provider and scenario, then use Review changes with AI.");
+    else reviewChanges();
+  }, [changeReviewRequest, visible]);
+
+  useEffect(() => {
+    if (designRequest <= handledDesignRequest) return;
+    handledDesignRequest = designRequest;
+    if (analysisRoot.current) modeScroll.current[mode] = analysisRoot.current.scrollTop;
+    setMode("design");
+  }, [designRequest]);
+
+  // While Design with AI is in use, the start-up scenario dialog stays out of the way.
+  useEffect(() => {
+    setDesignSessionOpen(visible && mode === "design");
+  }, [visible, mode]);
+  useEffect(() => () => setDesignSessionOpen(false), []);
+
+  const generateHandoff = async () => {
+    if (busy || !activeScenario || !context || !aiProvider.ready || modelUnavailable) return;
+    const finishRequest = aiProvider.beginRequest();
+    const requestSession = sessionRef.current;
+    const scenario = { id: activeScenario.id, name: activeScenario.name };
+    setBusy(true);
+    setError(null);
+    setHandoffNotice("");
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const timer = window.setTimeout(() => controller.abort(), 180_000);
+    try {
+      const result = await askDeveloperHandoff({
+        question: "Produce implementation security requirements for developers and coding agents building this scenario.",
+        context: { ...context, securityState: buildHandoffSecurityState(doc, scenario.id, findings) },
+        ...(__PS_LOCAL_AI__ ? { provider: aiProvider.provider } : {}),
+        ...(copilotModel.modelId ? { modelId: copilotModel.modelId } : {}),
+      }, controller.signal);
+      if (controller.signal.aborted || abortRef.current !== controller || sessionRef.current !== requestSession) return;
+      const markdown = renderHandoffMarkdown(result, {
+        scenarioName: scenario.name, generatedAt: new Date().toISOString().slice(0, 10),
+      });
+      setHandoff({ result, markdown, fileName: handoffFileName(scenario.name), scenarioId: scenario.id });
+    } catch (requestError) {
+      if (controller.signal.aborted && abortRef.current === controller) {
+        setError("The developer hand-off request timed out. Nothing was generated; try a smaller scenario.");
+      } else if (abortRef.current === controller) {
+        setError(requestError instanceof Error ? requestError.message : "The developer hand-off request failed.");
+      }
+    } finally {
+      window.clearTimeout(timer);
+      finishRequest();
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setBusy(false);
+      }
+    }
+  };
+
+  const copyHandoff = async () => {
+    if (!handoff) return;
+    try {
+      await navigator.clipboard.writeText(handoff.markdown);
+      setHandoffNotice("Markdown copied to the clipboard.");
+    } catch {
+      setHandoffNotice("The clipboard is unavailable. Use Download Markdown instead.");
+    }
+  };
+
   const contextSummary = activeScenario
     ? `${activeScenario.name} · ${context?.nodes.length ?? 0} nodes · ${context?.edges.length ?? 0} flows`
     : "No active scenario";
+  const selectMode = (candidate: PanelMode) => {
+    endReviewNavigation();
+    if (analysisRoot.current) modeScroll.current[mode] = analysisRoot.current.scrollTop;
+    setMode(candidate);
+  };
 
   return (
     <div ref={analysisRoot} className={`ps-assistant${mode === "analyze" ? " is-analysis" : ""}`}
@@ -345,38 +466,38 @@ export function DesignAssistantPanel({
         setFindingDetail(null);
         openInspector("findings", event.currentTarget);
       }}>Review findings ({findings.length})</button>}
-      <AiProviderSelector />
+      {__PS_LOCAL_AI__ && <div className="ps-assistant-setup">
+        <AiProviderSelector />
+        <CopilotModelPicker id="ps-assistant-model" label="Model" value={analysisModel}
+          onChange={setAnalysisModel} disabled={busy} />
+      </div>}
       <div className="ps-assistant-mode" role="tablist" aria-label="Design Assistant modes">
-        {(["analyze", "chat"] as const).map((candidate) => (
+        {PANEL_MODES.map(({ id: candidate, label }) => (
           <button
             key={candidate}
             type="button"
             role="tab"
             aria-selected={mode === candidate}
-            onClick={() => {
-              endReviewNavigation();
-              if (analysisRoot.current) modeScroll.current[mode] = analysisRoot.current.scrollTop;
-              setMode(candidate);
-            }}
+            onClick={() => selectMode(candidate)}
           >
-            {candidate === "chat" ? "Chat" : "AI Analysis"}
+            {label}
           </button>
         ))}
       </div>
 
-      <div className="ps-assistant-context" aria-label="Included model context">
+      {mode !== "design" && <div className="ps-assistant-context" aria-label="Included model context">
         <span>Current context</span>
         <strong>{contextSummary}</strong>
-      </div>
-      {contextState.error && <div className="ps-assistant-notice" role="alert">{contextState.error}</div>}
+      </div>}
+      {mode !== "design" && contextState.error && <div className="ps-assistant-notice" role="alert">{contextState.error}</div>}
 
-      <div className="ps-assistant-notice ps-service-notice" role={SERVICES.assistant.state === "invalid" ? "alert" : "status"}>
+      {mode !== "design" && !SERVICES.assistant.enabled && <div className="ps-assistant-notice ps-service-notice" role={SERVICES.assistant.state === "invalid" ? "alert" : "status"}>
         {SERVICES.assistant.message}
         {SERVICES.assistant.enabled && <> <code>{SERVICES.assistant.endpoint}</code>
           {SERVICES.assistant.endpoint.startsWith("/") && " (same origin)"}</>}
-      </div>
+      </div>}
 
-      {!activeScenario && (
+      {mode !== "design" && !activeScenario && (
         <div id="ps-assistant-scenario-notice" className="ps-assistant-notice" role="status">
           {doc.scenarios.length > 0
             ? 'AI Analysis and Chat are disabled because no scenario is selected. Choose a scenario from the Scenario selector in the command bar instead of "(Show all)".'
@@ -384,7 +505,11 @@ export function DesignAssistantPanel({
         </div>
       )}
 
-      {mode === "chat" ? (
+      <div className="ps-assistant-design" hidden={mode !== "design"}>
+        <DesignWizard key={documentSessionId} modelChoice={analysisModel} inspectorClosed={inspectorClosed}
+          onModelChange={setAnalysisModel} onAnalyze={() => selectMode("analyze")} />
+      </div>
+      {mode === "design" ? null : mode === "chat" ? (
         <>
           <div ref={conversationRoot} className="ps-assistant-conversation" data-assistant-scroll="conversation"
             onScroll={event => { conversationScroll.current = event.currentTarget.scrollTop; }} aria-live="polite">
@@ -412,7 +537,7 @@ export function DesignAssistantPanel({
                       <button
                         key={prompt}
                         type="button"
-                        disabled={assistantUnavailable || !activeScenario || busy}
+                        disabled={assistantUnavailable || !activeScenario || busy || modelUnavailable}
                         onClick={() => void runRequest("chat", prompt)}
                       >
                         {prompt}
@@ -477,7 +602,7 @@ export function DesignAssistantPanel({
               <textarea
                 id="ps-assistant-question"
                 value={question}
-                disabled={assistantUnavailable || busy || !activeScenario}
+                disabled={assistantUnavailable || busy || !activeScenario || modelUnavailable}
                 onChange={(event) => setQuestion(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && !event.shiftKey) {
@@ -493,7 +618,7 @@ export function DesignAssistantPanel({
                 aria-label="Send question"
                 title="Send question"
                 disabled={
-                  assistantUnavailable || busy || !activeScenario || !question.trim()
+                  assistantUnavailable || busy || !activeScenario || !question.trim() || modelUnavailable
                 }
               >
                 Send
@@ -513,7 +638,7 @@ export function DesignAssistantPanel({
             <button
               type="button"
               className="ps-assistant-primary"
-              disabled={assistantUnavailable || busy || !activeScenario}
+              disabled={assistantUnavailable || busy || !activeScenario || modelUnavailable}
               onClick={() =>
                 void runRequest(
                   "analyze",
@@ -526,17 +651,70 @@ export function DesignAssistantPanel({
             <button
               type="button"
               className="ps-assistant-simulate"
-              disabled={assistantUnavailable || busy || !activeScenario}
+              disabled={assistantUnavailable || busy || !activeScenario || modelUnavailable}
               onClick={() => void simulateBreach()}
             >
               {busy ? "Finding attack path…" : "Simulate breach"}
             </button>
+            {changeReview && (
+              <button
+                type="button"
+                id="ps-assistant-review-changes"
+                className="ps-assistant-simulate"
+                disabled={assistantUnavailable || busy || modelUnavailable}
+                title={`Focus AI Analysis on ${changeReview.totalChanges} change${changeReview.totalChanges === 1 ? "" : "s"} since ${diffFileName ?? "the previous version"}`}
+                onClick={reviewChanges}
+              >
+                {busy ? "Reviewing changes…" : `Review ${changeReview.totalChanges} change${changeReview.totalChanges === 1 ? "" : "s"} with AI`}
+              </button>
+            )}
           </div>
-          {assistantAnalysis && <details className="ps-assistant-analysis-summary">
-            <summary>Analysis snapshot: {assistantAnalysis.scenarioName}</summary>
-            <p>{assistantAnalysis.answer}</p>
-            <p className="ps-field-help">Results describe the analyzed snapshot. Re-analyze to reflect later model edits.</p>
-          </details>}
+          <section className="ps-assistant-handoff" aria-labelledby="ps-assistant-handoff-title">
+            <h3 id="ps-assistant-handoff-title">Developer hand-off</h3>
+            <p>
+              Turn this scenario, its open issues, active AI findings and accepted work items into
+              testable security requirements for developers and coding agents.
+            </p>
+            <button
+              type="button"
+              className="ps-assistant-primary"
+              disabled={assistantUnavailable || busy || !activeScenario || modelUnavailable}
+              onClick={() => void generateHandoff()}
+            >
+              {busy ? "Working…" : handoff ? "Regenerate requirements" : "Generate security requirements"}
+            </button>
+            {handoff && handoff.scenarioId === activeScenario?.id && (
+              <div className="ps-assistant-handoff-result">
+                <p>{handoff.result.answer}</p>
+                <ol>
+                  {handoff.result.requirements.map(requirement => (
+                    <li key={requirement.id}>
+                      <strong>{requirement.id} · {requirement.priority.toUpperCase()}</strong> {requirement.title}
+                    </li>
+                  ))}
+                </ol>
+                {handoff.result.requirements.length === 0 && <p>No requirements were returned. Review the open questions.</p>}
+                {handoff.result.openQuestions.length > 0 && (
+                  <details>
+                    <summary>Open questions ({handoff.result.openQuestions.length})</summary>
+                    <ul>{handoff.result.openQuestions.map((entry, index) => <li key={index}>{entry}</li>)}</ul>
+                  </details>
+                )}
+                <div className="ps-assistant-actions">
+                  <button
+                    type="button"
+                    onClick={event => downloadBlob(new Blob([handoff.markdown], { type: "text/markdown;charset=utf-8" }),
+                      handoff.fileName, event.currentTarget.ownerDocument)}
+                  >
+                    Download Markdown
+                  </button>
+                  <button type="button" onClick={() => void copyHandoff()}>Copy Markdown</button>
+                </div>
+                <small>AI-generated, unverified requirements. Review them before using them as acceptance criteria.</small>
+                {handoffNotice && <small role="status">{handoffNotice}</small>}
+              </div>
+            )}
+          </section>
           {simulation.plan && (
             <section className="ps-breach-simulation" aria-live="polite">
               <div className="ps-breach-heading">
@@ -599,6 +777,7 @@ export function DesignAssistantPanel({
               )}
             </section>
           )}
+          {assistantAnalysis && <AnalysisSnapshot key={assistantAnalysis.id} analysis={assistantAnalysis} findings={findings} />}
         </div>
       )}
 

@@ -40,7 +40,7 @@ function Write-SetupStep {
 
 function Write-LocalProviderDiagnostics {
     param(
-        [ValidateSet("claude", "codex", "openai-compatible")][string]$Provider,
+        [ValidateSet("claude", "codex", "openai-compatible", "githubcopilot")][string]$Provider,
         [int]$PreflightExitCode,
         [bool]$ParsedReadiness,
         [object[]]$Diagnostics
@@ -52,6 +52,17 @@ function Write-LocalProviderDiagnostics {
         Write-Host "  Responses API configuration check only. No CLI, login, network or inference probe."
         Write-Host "  Inspect SDS_AI_BASE_URL, SDS_AI_MODEL and optional SDS_AI_API_KEY securely in the server environment."
         Write-Host "  Configuration values and credentials are not printed."
+        return
+    }
+    if ($Provider -eq "githubcopilot") {
+        Write-Host "  Official @github/copilot-sdk with its lockfile-pinned bundled runtime."
+        Write-Host "  GitHub authentication status is checked without sending an inference request."
+        foreach ($entry in $Diagnostics) {
+            if ($entry.stage -is [string] -and $entry.message -is [string]) {
+                Write-Host "  [$($entry.stage)] $($entry.message)"
+            }
+        }
+        Write-Host "  Credentials are not printed. Model availability and quota are checked when requested."
         return
     }
     Write-Host "  PowerShell: $($PSVersionTable.PSVersion); OS architecture: $env:PROCESSOR_ARCHITECTURE"

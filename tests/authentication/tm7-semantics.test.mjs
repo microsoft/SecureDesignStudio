@@ -460,3 +460,168 @@ test("TM7 import preserves annotations and discloses lost extra properties and f
   assert.match(result.diagnostics.join("\n"), /Custom fact/);
   assert.match(result.diagnostics.join("\n"), /first occurrence is retained/);
 });
+
+// Mirrors what TMT writes: a template stencil TypeId plus the template's own
+// "Show Boundary Threats" list, whose option list lives in <Value>.
+function templateFlow(id, title, typeId, selectedIndex) {
+  return `<KeyValueOfguidanyType><Key>${id}</Key><Value i:type="Connector">
+    <GenericTypeId>GE.DF</GenericTypeId><Guid>${id}</Guid><TypeId>${typeId}</TypeId>
+    <Properties>
+      <anyType i:type="HeaderDisplayAttribute"><DisplayName>${typeId.split(".").pop()}</DisplayName></anyType>
+      <anyType><DisplayName>Name</DisplayName><Value>${title}</Value></anyType>
+      <anyType i:type="ListDisplayAttribute"><DisplayName>Show Boundary Threats</DisplayName><Name>23e2b6f4-fcd8-4e76-a04a-c9ff9aff4f59</Name>
+        <Value><string>Select</string><string>Yes</string><string>No</string></Value><SelectedIndex>${selectedIndex}</SelectedIndex></anyType>
+    </Properties><SourceGuid>${guid(1)}</SourceGuid><TargetGuid>${guid(2)}</TargetGuid>
+  </Value></KeyValueOfguidanyType>`;
+}
+const templateTail = `<KnowledgeBase><GenericElements><ElementType><Id>GE.DF</Id><Name>Generic Data Flow</Name><ParentId>ROOT</ParentId></ElementType></GenericElements>
+  <Manifest><Name>Synthetic Template</Name></Manifest>
+  <StandardElements><ElementType><Id>SE.DF.Synthetic.Request</Id><Name>Request</Name><ParentId>GE.DF</ParentId></ElementType></StandardElements></KnowledgeBase>`;
+function templateModel(lines) {
+  const nodes = nativeNode(guid(1), "GE.P", "StencilEllipse") +
+    nativeNode(guid(2), "GE.EI", "StencilRectangle").replace("Independent node", "Peer");
+  return nativeModel(nativeTab(guid(10), nodes, lines), templateTail);
+}
+
+test("TM7 import resolves template stencils and unselected list properties without loss notices", () => {
+  const result = parseTm7(templateModel(
+    templateFlow(guid(3), "request one", "SE.DF.Synthetic.Request", 0) +
+    templateFlow(guid(4), "request two", "SE.DF.Synthetic.Request", 0)));
+  assert.deepEqual(result.diagnostics, [
+    'TMT template "Synthetic Template": its threat-generation rules are not imported; stencil names are kept in descriptions.',
+  ]);
+  assert.deepEqual(result.doc.edges.map(edge => edge.description), ["TMT stencil: Request", "TMT stencil: Request"]);
+});
+
+test("TM7 import groups chosen template properties and undeclared stencils into one notice per cause", () => {
+  const result = parseTm7(templateModel(
+    templateFlow(guid(3), "chosen", "SE.DF.Synthetic.Request", 1) +
+    templateFlow(guid(4), "custom one", "SE.DF.Contoso.Custom", 0) +
+    templateFlow(guid(5), "custom two", "SE.DF.Contoso.Custom", 0)));
+  const notices = result.diagnostics.join("\n");
+  assert.match(notices, /Stencil type "SE.DF.Contoso.Custom" on 2 flows \("custom one", "custom two"\) is not defined in the file's template/);
+  assert.equal(result.diagnostics.at(-1),
+    'TMT template "Synthetic Template": its threat-generation rules are not imported; stencil names and property values on 1 flow are kept in descriptions.');
+  assert.equal(result.diagnostics.length, 2);
+  assert.equal(result.doc.edges.find(edge => edge.title === "chosen").description, "TMT stencil: Request\nShow Boundary Threats: Yes");
+});
+
+test("TM7 import resolves inherited node templates and retains chosen details without activating scope", () => {
+  const tail = templateTail.replace("</StandardElements>",
+    `<ElementType><Id>SE.P.Base</Id><ParentId>GE.P</ParentId></ElementType>
+    <ElementType><Id>SE.P.Vault</Id><Name>Azure Key Vault</Name><ParentId>SE.P.Base</ParentId></ElementType></StandardElements>`);
+  const properties = `<anyType i:type="BooleanDisplayAttribute"><DisplayName>Enabled default</DisplayName><Value>false</Value></anyType>
+    <anyType i:type="BooleanDisplayAttribute"><DisplayName>Chosen option</DisplayName><Value>true</Value></anyType>
+    <anyType i:type="StringDisplayAttribute"><DisplayName>Details</DisplayName><Value>Retain &amp; review</Value></anyType>`;
+  const node = nativeNode(guid(1), "GE.P", "StencilEllipse", "false", "Stale exclusion")
+    .replace("<TypeId>GE.P</TypeId>", "<TypeId>SE.P.Vault</TypeId>")
+    .replace("</Properties>", properties + "</Properties>");
+  const result = parseTm7(nativeModel(nativeTab(guid(10), node), tail));
+  assert.equal(result.doc.nodes[0].description,
+    'TMT stencil: Azure Key Vault\nChosen option: true\nDetails: Retain & review\nTMT scope reason on "Diagram" (Out Of Scope not set): Stale exclusion');
+  assert.deepEqual(result.doc.scenarios[0].nodeScopeReasons, {});
+  assert.ok(result.diagnostics.every(d => !d.includes("not defined") && !d.includes("different generic")));
+});
+
+const boundaryTail = templateTail.replace("</StandardElements>",
+  ["AzureTrustBoundary", "AzureIaaSVMTrustBoundary", "MachineTrustBoundary", "IoTCloudGatewayZone"].map(type =>
+    `<ElementType><Id>SE.TB.TMCore.${type}</Id><Name>${type}</Name><ParentId>GE.TB.B</ParentId></ElementType>`).join("") + "</StandardElements>")
+  .replace("</GenericElements>", "<ElementType><Id>GE.TB.B</Id><Name>Generic Trust Border Boundary</Name><ParentId>ROOT</ParentId></ElementType></GenericElements>");
+
+test("TM7 import maps template boundary types to SDS security subtypes and names only unmapped types", () => {
+  const typed = (id, type, x) => nativeBoundary(id, x, 120).replaceAll("<TypeId>GE.TB.B</TypeId>", `<TypeId>SE.TB.TMCore.${type}</TypeId>`);
+  const result = parseTm7(nativeModel(nativeTab(guid(10),
+    typed(guid(20), "AzureTrustBoundary", 90) + typed(guid(21), "IoTCloudGatewayZone", 300) +
+    typed(guid(22), "AzureIaaSVMTrustBoundary", 500) + typed(guid(23), "MachineTrustBoundary", 700)), boundaryTail));
+  assert.deepEqual(result.doc.boundaries.map(b => b.securitySubtype), ["Azure", undefined, "Machine", "Machine"]);
+  assert.deepEqual(normalizeDoc(result.doc).boundaries.map(b => b.securitySubtype), ["Azure", undefined, "Machine", "Machine"]);
+  assert.deepEqual(result.diagnostics.filter(d => d.includes("boundary type")), [
+    'Template boundary type "IoTCloudGatewayZone" on 1 boundary ("Security scope") has no SDS equivalent; imported as a security boundary without a subtype.',
+  ]);
+});
+
+function looseFlow(id, title, source, target, [sx, sy], [tx, ty], scope = "false") {
+  return `<KeyValueOfguidanyType><Key>${id}</Key><Value i:type="Connector">
+    <GenericTypeId>GE.DF</GenericTypeId><Guid>${id}</Guid><TypeId>GE.DF</TypeId>
+    <Properties><anyType><DisplayName>Name</DisplayName><Value>${title}</Value></anyType>
+      <anyType><DisplayName>Out Of Scope</DisplayName><Value>${scope}</Value></anyType></Properties>
+    <SourceGuid>${source}</SourceGuid><TargetGuid>${target}</TargetGuid>
+    <SourceX>${sx}</SourceX><SourceY>${sy}</SourceY><TargetX>${tx}</TargetX><TargetY>${ty}</TargetY>
+  </Value></KeyValueOfguidanyType>`;
+}
+const zeroGuid = "00000000-0000-0000-0000-000000000000";
+const twoNodes = nativeNode(guid(1), "GE.P", "StencilEllipse") +
+  nativeNode(guid(2), "GE.P", "StencilEllipse", "false", "", { x: 400, y: 100, width: 100, height: 100 }).replace("Independent node", "Peer");
+
+test("TM7 import attaches a loose flow end drawn on exactly one node and omits far or self-looping ends", () => {
+  const result = parseTm7(nativeModel(nativeTab(guid(10), twoNodes,
+    looseFlow(guid(3), "drawn on node", zeroGuid, guid(2), [200, 150], [400, 150]) +
+    looseFlow(guid(4), "far away", zeroGuid, guid(2), [300, 400], [400, 150]) +
+    looseFlow(guid(5), "self loop", zeroGuid, guid(2), [450, 150], [400, 150]))));
+  assert.deepEqual(result.doc.edges.map(e => [e.title, e.source, e.target]), [["drawn on node", guid(1), guid(2)]]);
+  assert.equal(result.summary.skippedDanglingEdgeCount, 2);
+  assert.ok(result.diagnostics.includes(
+    'Connected 1 flow ("drawn on node") to the node each loose end was drawn on in TMT; verify these flows.'));
+  assert.ok(result.diagnostics.includes(`Omitted unattached flows on "${result.doc.scenarios[0].name}": "far away" (source is unattached), ` +
+    '"self loop" (source is unattached). Their complete labels are kept as text annotations.'));
+});
+
+test("TM7 import omits incompatible inferred-only shared endpoints without rejecting declared targets", () => {
+  const peer = nativeNode(guid(2), "GE.P", "StencilEllipse", "false", "",
+    { x: 400, y: 100, width: 100, height: 100 });
+  const occurrence = (tab, sourceNode, looseSource) => nativeTab(guid(tab),
+    nativeNode(guid(sourceNode), "GE.P", "StencilEllipse") + peer,
+    looseFlow(guid(4), "shared loose flow", looseSource, guid(2), [200, 150], [400, 150]))
+    .replace("<Borders>", `<Properties><anyType><DisplayName>Name</DisplayName><Value>Tab ${tab}</Value></anyType></Properties><Borders>`);
+  for (const tabs of [
+    occurrence(10, 1, "") + occurrence(11, 3, zeroGuid),
+    occurrence(11, 3, zeroGuid) + occurrence(10, 1, ""),
+  ]) {
+    const result = parseTm7(nativeModel(tabs));
+    assert.equal(result.doc.nodes.length, 3);
+    assert.deepEqual(result.doc.edges, []);
+    assert.deepEqual(result.doc.scenarios.map(s => s.edgeIds), [[], []]);
+    assert.equal(result.summary.skippedDanglingEdgeCount, 2);
+    assert.deepEqual(result.doc.textAnnotations.map(a => a.text), ["shared loose flow", "shared loose flow"]);
+    assert.equal(result.diagnostics.filter(d => /Omitted unattached flow/.test(d)).length, 2);
+    assert.match(result.diagnostics.join("\n"), /inferred endpoints.*disagree across tabs/i);
+    assert.ok(result.diagnostics.every(d => !d.startsWith("Connected ")));
+  }
+});
+
+test("TM7 import reconciles compatible inferred shared endpoints and honors genuine declarations regardless of tab order", () => {
+  const third = nativeNode(guid(3), "GE.P", "StencilEllipse", "false", "",
+    { x: 700, y: 100, width: 100, height: 100 });
+  const loose = nativeTab(guid(10), twoNodes + third,
+    looseFlow(guid(4), "shared flow", zeroGuid, guid(2), [200, 150], [400, 150]));
+  const occurrence = source => nativeTab(guid(11), twoNodes + third,
+    looseFlow(guid(4), "shared flow", source, guid(2), [200, 150], [400, 150]));
+  for (const [source, expectedSource, omitted] of [
+    [zeroGuid, guid(1), 0], [guid(1), guid(1), 0], [guid(3), guid(3), 1],
+  ]) {
+    for (const tabs of [loose + occurrence(source), occurrence(source) + loose]) {
+      const result = parseTm7(nativeModel(tabs));
+      assert.deepEqual(result.doc.edges.map(e => [e.source, e.target]), [[expectedSource, guid(2)]]);
+      assert.equal(result.summary.skippedDanglingEdgeCount, omitted);
+      assert.equal(result.doc.scenarios.filter(s => s.edgeIds.length).length, 2 - omitted);
+    }
+  }
+  const contradictoryTarget = occurrence(guid(1)).replace(`<TargetGuid>${guid(2)}</TargetGuid>`, `<TargetGuid>${guid(3)}</TargetGuid>`);
+  assert.throws(() => parseTm7(nativeModel(loose + contradictoryTarget)), /conflicting endpoints across tabs/);
+});
+
+test("TM7 import keeps scope it cannot apply as description text, reported once per cause by title", () => {
+  const flows = looseFlow(guid(3), "token request", guid(1), guid(2), [150, 150], [450, 150], "true") +
+    looseFlow(guid(4), "token reply", guid(2), guid(1), [450, 150], [150, 150], "true");
+  const stale = nativeNode(guid(1), "GE.P", "StencilEllipse", "false", "Owned elsewhere");
+  const result = parseTm7(nativeModel(nativeTab(guid(10), twoNodes, flows) +
+    nativeTab(guid(11), stale + twoNodes.slice(twoNodes.indexOf("</KeyValueOfguidanyType>") + 24), flows)));
+  const tabs = result.doc.scenarios.map(s => s.name);
+  assert.deepEqual(result.diagnostics, [
+    'Out Of Scope on 2 flows ("token request", "token reply"): kept in the description but not applied; SDS scopes nodes, not flows.',
+    'Scope reason without Out Of Scope set on 1 node ("Independent node"): kept in the description; scope is not applied.',
+  ]);
+  assert.deepEqual(result.doc.scenarios.map(s => s.nodeScopeReasons), [{}, {}]);
+  assert.equal(result.doc.nodes[0].description, `TMT scope reason on "${tabs[1]}" (Out Of Scope not set): Owned elsewhere`);
+  assert.equal(result.doc.edges[0].description, `TMT Out Of Scope on "${tabs[0]}" (no reason given)`);
+});

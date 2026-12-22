@@ -71,10 +71,13 @@ flowchart LR
   subgraph Optional services
     UC18[UC-18 Design and review with AI]
     UC19[UC-19 Collaborate live]
+    UC20[UC-20 Model from documents or a diagram]
+    UC21[UC-21 Developer security hand-off]
+    UC22[UC-22 AI change-impact review]
   end
 
-  author --> UC01 & UC02 & UC03 & UC04 & UC05 & UC06 & UC07 & UC08 & UC14 & UC16 & UC18
-  reviewer --> UC09 & UC10 & UC11 & UC12 & UC13 & UC15 & UC18
+  author --> UC01 & UC02 & UC03 & UC04 & UC05 & UC06 & UC07 & UC08 & UC14 & UC16 & UC18 & UC20
+  reviewer --> UC09 & UC10 & UC11 & UC12 & UC13 & UC15 & UC18 & UC21 & UC22
   peer --> UC19
   deployer --> UC17
   UC15 --> recipient
@@ -101,6 +104,9 @@ flowchart LR
 | UC-17 | Deploy SDS with organization Custom Libraries | Deployer | Build configuration (`SDS_LIBRARY_PATHS`) |
 | UC-18 | Design and review with AI (optional) | Author, reviewer | **File > Design with AI**, Design Assistant panel |
 | UC-19 | Collaborate live on one model (optional) | Peers | Collaboration commands in a configured hosted build |
+| UC-20 | Build a model from design documents or a diagram with AI (optional) | Author | **File > Design with AI** > **Start from documents** / **Start from a diagram** |
+| UC-21 | Hand off security requirements to developers with AI (optional) | Reviewer, developer | Design Assistant **Developer hand-off** |
+| UC-22 | Review the impact of design changes with AI (optional) | Reviewer | **Review > Changes** > **Review impact with AI** |
 
 ## 3. Detailed use cases
 
@@ -332,6 +338,41 @@ flowchart LR
 - **Outcome:** One shared, end-to-end encrypted model.
 - **Does not establish:** Anyone with the link can read and edit, and edits are not attributed. Every peer should use the same current build, because older builds can drop newer metadata.
 
+### UC-20 Build a model from design documents or a diagram with AI (optional)
+
+- **Goal:** Start threat modeling from the design artifacts a team already has.
+- **Preconditions:** As UC-18.
+- **Main flow:**
+  1. Open **File > Design with AI** and choose the input route in **1. Source**.
+  2. In **2. Details**, load documents or a Mermaid/PlantUML diagram, check the extracted text and skipped files, and draft a Mermaid flowchart when using documents.
+  3. In **3. Review**, review the preview, edit its source and choose **Build model**.
+  4. In **4. Build**, review the new scenario and optionally refine it. Undoing a refinement retains the generated scenario; undoing its creation removes it.
+- **Alternatives:** Direct diagram input skips AI drafting. A failed request retains the draft and does not change the model.
+- **Outcome:** A proposed scenario that matches the source design.
+- **Does not establish:** AI can misread documents. Only the loaded document text and diagram source are sent to the provider, not the Office files. The inputs are not saved in the model.
+
+### UC-21 Hand off security requirements to developers with AI (optional)
+
+- **Goal:** Give developers and coding agents implementable, testable security requirements.
+- **Preconditions:** As UC-18, with an active scenario. Triaged issues, findings and accepted work items improve the result.
+- **Main flow:**
+  1. In the Design Assistant, the reviewer chooses **Generate security requirements**.
+  2. AI returns prioritized requirements with acceptance criteria, verification steps and references to supplied model elements.
+  3. The reviewer downloads or copies the Markdown hand-off.
+- **Outcome:** A `<scenario>-security-requirements.md` file for a work item, pull request or coding-agent prompt.
+- **Does not establish:** The requirements are proposals, not verified controls. A security owner must review them.
+
+### UC-22 Review the impact of design changes with AI (optional)
+
+- **Goal:** Focus a repeat review on what changed since the previous revision.
+- **Preconditions:** As UC-18 and UC-13.
+- **Main flow:**
+  1. After **File > Compare to previous**, the reviewer chooses **Review impact with AI** in **Review > Changes**.
+  2. SDS sends the current scenario's change list, up to 200 changes, with the scenario context. AI Analysis reports the security and privacy impact and states which changes it could not assess.
+  3. The reviewer triages the findings as in UC-09.
+- **Outcome:** Change-focused findings that replace the scenario's previous AI analysis.
+- **Does not establish:** Removed elements are visible to AI only through their change descriptions.
+
 ## 4. Traceability
 
 | Use case | Main source | Main tests |
@@ -353,6 +394,7 @@ flowchart LR
 | UC-17 | [`libraries/`](../src/libraries), [`scripts/custom-libraries.mjs`](../scripts/custom-libraries.mjs) | `libraries.test.mjs`, `test:libraries:browser` |
 | UC-18 | [`designAssistant.ts`](../src/designAssistant.ts), [`threatModelDesigner.ts`](../src/threatModelDesigner.ts), [`breachSimulation.tsx`](../src/breachSimulation.tsx), [`api/design-assistant`](../api/design-assistant) | `threat-model-designer.test.mjs`, `test:ai:local`, `test:assistant:production` |
 | UC-19 | [`collab/`](../src/collab), [`api/collab-token`](../api/collab-token) | Isolated Yjs test-peer cases in `test:browser` |
+| UC-20, UC-21, UC-22 | [`workflowContract.ts`](../shared/workflowContract.ts), [`aiWorkflowContext.ts`](../src/aiWorkflowContext.ts), [`DesignWizard.tsx`](../src/components/DesignWizard.tsx), [`mermaidPreview.ts`](../src/mermaidPreview.ts), [`DesignAssistantPanel.tsx`](../src/components/DesignAssistantPanel.tsx), [`api/design-assistant`](../api/design-assistant) | `ai-workflows.test.mjs` |
 
 These are related source and test entry points, not proof that every step of
 each workflow has automated coverage. The

@@ -15,16 +15,19 @@
 //                                         with SecureDesignStudio's policy-bearing
 //                                         NodeTypes)
 //   - StencilParallelLines (GE.DS)     -> PsNode
-//   - BorderBoundary (GE.TB.B)         -> PsBoundary  (security, blank
-//                                         subtype — set later in UI)
+//   - BorderBoundary (GE.TB.B)         -> PsBoundary  (security; Azure and
+//                                         machine/VM template boundaries
+//                                         get the matching SDS subtype)
 //   - Connector (GE.DF)                -> PsEdge
 //   - StencilRectangle (GE.A)          -> nonsemantic canvas text annotation
 //
 // What's intentionally dropped (with counters/diagnostics before replacement):
 //   - LineBoundary (GE.TB.L) — PsBoundary is rectangle-only, no surface
 //     for representing a free-floating line. Future improvement.
-// Explicitly unattached connectors are omitted with warnings and labels retained
-// as annotations. Nonzero broken references and conflicting identities fail.
+// A loose connector end drawn on exactly one node of its tab is attached to
+// that node and disclosed. Other unattached connectors are omitted with
+// warnings and labels retained as annotations. Nonzero broken references and
+// conflicting identities fail.
 //
 // Round-trip decorations from `tm7Export.ts` are reversed when present:
 //   - Node "Name" of the form "Title\nST: <guid>" splits into
@@ -191,51 +194,235 @@ function hasElementChildren(element: Element): boolean {
   return false;
 }
 
-function readNodeScope(value: Element, node: ParsedNode, tab: string, diagnostics: string[]): DfdValue | undefined {
+function readNodeScope(value: Element, node: ParsedNode, notices: ImportNotices): DfdValue | undefined {
   const props = firstChild(value, "Properties");
   const flag = textOf(findPropertyValue(props, "Out Of Scope"));
   const reason = textOf(findPropertyValue(props, "Reason For Out Of Scope"));
   const enabled = flag === "true" || flag === "1";
-  const prefix = `Node ${node.id} on "${tab}": `;
+  const note = (key: string, render: (who: string) => string) => notices.add(`scope:${key}`, "node", node.id, node.title, render);
   const normalizedReason = normalizeDfdValue(reason);
   if (typeof normalizedReason !== "string") {
-    diagnostics.push(prefix + "scope reason exceeds the native model's supported text bound; only inactive, truncated recovery evidence is retained. Keep the original TM7.");
+    note("oversized", who => `The scope reason on ${who} exceeds the native model's supported text bound; only inactive, truncated recovery evidence is retained. Keep the original TM7.`);
     return normalizedReason;
   }
   if (flag && !["true", "false", "1", "0"].includes(flag)) {
-    diagnostics.push(prefix + `unrecognized scope flag "${flag}"; scope is not activated and its reason is omitted.`);
+    note(`flag:${flag}`, who => `Unrecognized scope flag "${flag}" on ${who}; scope is not activated and its reason is omitted.`);
     return undefined;
   }
   if (node.role === "ExternalInteractor") {
-    if (enabled || reason) diagnostics.push(prefix + "External Interactors cannot be out of scope; any reason is retained only as inactive evidence.");
+    if (enabled || reason) note("external", who => `External Interactors cannot be out of scope: ${who}; any reason is retained only as inactive evidence.`);
     return reason || undefined;
   }
   if (enabled && !reason) {
-    diagnostics.push(prefix + "Out Of Scope has no reason; it cannot activate reason-based scenario scope. No reason was fabricated.");
+    note("no-reason", who => `Out Of Scope without a reason on ${who}: not applied, because SDS scope needs a reason. Add one in Properties to exclude.`);
     return undefined;
   }
   if (!enabled && reason) {
-    diagnostics.push(prefix + "scope flag is false or absent but a reason is present; the contradictory reason is omitted to avoid activating exclusion.");
+    node.inactiveScopeReason = reason;
+    note("stale-reason", who => `Scope reason without Out Of Scope set on ${who}: kept in the description; scope is not applied.`);
     return undefined;
   }
   return enabled ? reason : undefined;
 }
 
-function reportExtraProperties(value: Element, tab: string, diagnostics: string[]): void {
-  const typeId = textOf(firstChild(value, "TypeId"));
-  if (typeId && typeId !== textOf(firstChild(value, "GenericTypeId"))) {
-    diagnostics.push(`Stencil type "${typeId}" on ${textOf(firstChild(value, "Guid"))}, tab "${tab}", is reduced to its generic drawing type; custom behavior is not imported.`);
+// ---- Template stencils and properties -----------------------------------
+//
+// TMT embeds the template that defined each stencil in <KnowledgeBase>.
+// Standard stencils (for example "Request", "Response" or "Azure Key Vault")
+// derive from a generic GE.* element through ParentId, so they import as
+// that generic role without loss notices. Only types the file's template
+// does not declare, or declares under a different generic element, are
+// reported.
+
+interface TemplateCatalog {
+  name: string;
+  elements: Map<string, { name: string; parentId: string }>;
+}
+
+function readTemplateCatalog(root: Element): TemplateCatalog | null {
+  const knowledgeBase = firstChild(root, "KnowledgeBase");
+  if (!knowledgeBase) return null;
+  const elements = new Map<string, { name: string; parentId: string }>();
+  for (let section = knowledgeBase.firstChild; section; section = section.nextSibling) {
+    if (section.nodeType !== 1) continue;
+    for (const type of childElements(section as Element, "ElementType")) {
+      const id = textOf(firstChild(type, "Id"));
+      if (id && !elements.has(id)) {
+        elements.set(id, { name: textOf(firstChild(type, "Name")), parentId: textOf(firstChild(type, "ParentId")) });
+      }
+    }
   }
+  const manifest = firstChild(knowledgeBase, "Manifest");
+  return { name: manifest ? textOf(firstChild(manifest, "Name")) : "", elements };
+}
+
+type StencilStatus = "generic" | "standard" | "unknown" | "mismatch";
+
+interface StencilInfo {
+  typeId: string;
+  status: StencilStatus;
+  label: string;
+  declaredGeneric: string;
+}
+
+function resolveStencil(value: Element, catalog: TemplateCatalog | null): StencilInfo {
+  const typeId = textOf(firstChild(value, "TypeId"));
+  const genericTypeId = textOf(firstChild(value, "GenericTypeId"));
+  const label = readStencilHeader(firstChild(value, "Properties"));
+  if (!typeId || typeId === genericTypeId) return { typeId, status: "generic", label, declaredGeneric: genericTypeId };
+  const definition = catalog?.elements.get(typeId);
+  if (!definition) return { typeId, status: "unknown", label: label || typeId, declaredGeneric: "" };
+  let root = typeId;
+  const visited = new Set<string>();
+  while (root && !root.startsWith("GE.") && !visited.has(root)) {
+    visited.add(root);
+    root = catalog!.elements.get(root)?.parentId ?? "";
+  }
+  return {
+    typeId,
+    status: root === genericTypeId ? "standard" : "mismatch",
+    label: definition.name || label || typeId,
+    declaredGeneric: root,
+  };
+}
+
+const NATIVE_PROPERTY_DISPLAY_NAMES = new Set(["Name", "Out Of Scope", "Reason For Out Of Scope", "Dataflow Order"]);
+
+// Microsoft template boundary stencils with a built-in SDS security subtype
+// (see src/data/securityBoundaryTypes.json).
+const TEMPLATE_BOUNDARY_SUBTYPES: Record<string, string> = {
+  "SE.TB.TMCore.AzureTrustBoundary": "Azure",
+  "SE.TB.TMCore.AzureIaaSVMTrustBoundary": "Machine",
+  "SE.TB.TMCore.MachineTrustBoundary": "Machine",
+};
+
+function templateBoundarySubtype(stencil: StencilInfo): string | undefined {
+  return stencil.status === "standard" ? TEMPLATE_BOUNDARY_SUBTYPES[stencil.typeId] : undefined;
+}
+
+// List properties store every option in <Value> and the choice in
+// <SelectedIndex>; TMT's leading "Select" option means nothing was chosen.
+// A false Boolean is TMT's unset default.
+function propertyValue(attribute: Element): string {
+  const value = firstChild(attribute, "Value");
+  if (!value) return "";
+  const options = childElements(value, "string");
+  if (readXsiType(attribute) === "ListDisplayAttribute" || options.length) {
+    const index = Number(textOf(firstChild(attribute, "SelectedIndex")));
+    const selected = Number.isInteger(index) && index >= 0 ? textOf(options[index] ?? null) : "";
+    return /^select$/i.test(selected) ? "" : selected;
+  }
+  const text = textOf(value);
+  if (readXsiType(attribute) === "BooleanDisplayAttribute" && (text === "false" || text === "0")) return "";
+  return text;
+}
+
+function readSetProperties(value: Element): { name: string; value: string }[] {
   const props = firstChild(value, "Properties");
-  if (!props) return;
+  if (!props) return [];
+  const out: { name: string; value: string }[] = [];
   for (const attr of childElements(props, "anyType")) {
     if (readXsiType(attr) === "HeaderDisplayAttribute") continue;
     const name = propertyName(attr);
-    if (["Name", "Out Of Scope", "Reason For Out Of Scope", "Dataflow Order"].includes(name)) continue;
-    if (textOf(firstChild(attr, "Value"))) {
-      diagnostics.push(`Property "${name || "(unnamed)"}" on ${textOf(firstChild(value, "Guid"))}, tab "${tab}", is not imported.`);
-    }
+    if (NATIVE_PROPERTY_DISPLAY_NAMES.has(name)) continue;
+    const setValue = propertyValue(attr);
+    if (setValue) out.push({ name: name || "(unnamed)", value: setValue });
+  }
+  return out;
+}
 
+type ElementKind = "node" | "flow" | "boundary" | "annotation" | "line boundary" | "element";
+
+const PLURAL: Record<ElementKind, string> = {
+  node: "nodes", flow: "flows", boundary: "boundaries", annotation: "annotations",
+  "line boundary": "line boundaries", element: "elements",
+};
+
+// Groups repeated per-element notices (one per stencil type or property)
+// so a large model yields one readable line per cause, not one per GUID.
+class ImportNotices {
+  private groups = new Map<string, { kind: ElementKind; render: (who: string) => string; ids: Set<string>; titles: string[] }>();
+  private kept = new Map<ElementKind, Set<string>>();
+  private keptNames: string[] = [];
+
+  add(key: string, kind: ElementKind, id: string, title: string, render: (who: string) => string): void {
+    let group = this.groups.get(key);
+    if (!group) this.groups.set(key, group = { kind, render, ids: new Set(), titles: [] });
+    if (group.ids.has(id)) return;
+    group.ids.add(id);
+    const short = shortTitle(title);
+    if (short && !group.titles.includes(short)) group.titles.push(short);
+  }
+
+  // Property values retained as description text are summarized in one line.
+  keep(kind: ElementKind, id: string, name: string): void {
+    let ids = this.kept.get(kind);
+    if (!ids) this.kept.set(kind, ids = new Set());
+    ids.add(id);
+    if (!this.keptNames.includes(name)) this.keptNames.push(name);
+  }
+
+  keptCounts(): string {
+    return [...this.kept].map(([kind, ids]) => `${ids.size} ${ids.size === 1 ? kind : PLURAL[kind]}`).join(" and ");
+  }
+
+  keptSummary(): string {
+    if (!this.kept.size) return "";
+    return `values on ${this.keptCounts()} (${listOf(this.keptNames, 3, name => name)}) are kept as description text`;
+  }
+
+  messages(): string[] {
+    const rank = (key: string) => key === "snapped" || key === "inferred-conflict" ? 0 : key.startsWith("scope:") ? 1 : 2;
+    return [...this.groups].sort(([a], [b]) => rank(a) - rank(b)).map(([, group]) => {
+      const count = group.ids.size;
+      const names = group.titles.length ? ` (${listOf(group.titles, 3, title => `"${title}"`)})` : "";
+      return group.render(`${count} ${count === 1 ? group.kind : PLURAL[group.kind]}${names}`);
+    });
+  }
+}
+
+function shortTitle(title: string): string {
+  const label = title.replace(/\s+/g, " ").trim();
+  return label.length > 40 ? `${label.slice(0, 39)}…` : label;
+}
+
+function listOf(items: string[], limit: number, format: (item: string) => string): string {
+  const shown = items.slice(0, limit).map(format).join(", ");
+  return items.length > limit ? `${shown} and ${items.length - limit} more` : shown;
+}
+
+interface ElementExtras {
+  stencil: StencilInfo;
+  properties: { name: string; value: string }[];
+}
+
+function readExtras(value: Element, catalog: TemplateCatalog | null): ElementExtras {
+  return { stencil: resolveStencil(value, catalog), properties: readSetProperties(value) };
+}
+
+function describeExtras(extras: ElementExtras): string[] {
+  return extras.properties.map(property => `${property.name}: ${property.value}`);
+}
+
+function reportExtras(notices: ImportNotices, kind: ElementKind, id: string, title: string, extras: ElementExtras, keptInDescription: boolean): void {
+  const { stencil } = extras;
+  if (stencil.status === "unknown") {
+    notices.add(`unknown:${kind}:${stencil.typeId}`, kind, id, title, who =>
+      `Stencil type "${stencil.typeId}" on ${who} is not defined in the file's template; imported as the generic shape without its custom behavior.`);
+  } else if (stencil.status === "mismatch") {
+    notices.add(`mismatch:${kind}:${stencil.typeId}`, kind, id, title, who =>
+      `Stencil type "${stencil.typeId}" on ${who} is declared under ${stencil.declaredGeneric || "no generic element"} in the file's template but drawn as a different generic element; the drawn element is used.`);
+  } else if (stencil.status === "standard" && kind === "boundary" && !templateBoundarySubtype(stencil)) {
+    notices.add(`boundary-stencil:${stencil.typeId}`, kind, id, title, who =>
+      `Template boundary type "${stencil.label}" on ${who} has no SDS equivalent; imported as a security boundary without a subtype.`);
+  }
+  for (const property of extras.properties) {
+    if (keptInDescription) {
+      notices.keep(kind, id, property.name);
+      continue;
+    }
+    notices.add(`property:${kind}:${property.name}`, kind, id, title, who =>
+      `Template property "${property.name}" on ${who} is not imported.`);
   }
 }
 
@@ -309,6 +496,8 @@ interface ParsedNode {
   position: { x: number; y: number };
   role: DfdValue;
   scopeReason?: DfdValue;
+  // Kept in the description, never in scenario scope.
+  inactiveScopeReason?: string;
 }
 
 interface ParsedBoundary {
@@ -316,7 +505,10 @@ interface ParsedBoundary {
   title: string;
   position: { x: number; y: number };
   size: { width: number; height: number };
+  securitySubtype?: string;
 }
+
+type Point = { x: number; y: number };
 
 interface ParsedEdge {
   id: string;
@@ -329,8 +521,14 @@ interface ParsedEdge {
   // real node id — used by caller to decide whether to skip.
   endpointMissing: boolean;
   rawName: string;
-  labelPosition: { x: number; y: number };
+  description: string;
+  labelPosition: Point;
+  sourcePoint: Point | null;
+  targetPoint: Point | null;
+  tmtScope?: TmtScope;
 }
+
+type TmtScope = { enabled: boolean; reason: string };
 
 // Split a TM7 "Name" cell. Lines come in with `\r\n` (TMT writes
 // Windows-style line breaks); normalize to `\n` before splitting.
@@ -569,12 +767,35 @@ function parseLineEntry(entry: Element): ParseLineResult {
       dataflowOrder,
       endpointMissing,
       rawName: labelText,
+      description: "",
       labelPosition: {
         x: (parseInt0(textOf(firstChild(value, "SourceX"))) + parseInt0(textOf(firstChild(value, "TargetX")))) / 2,
         y: (parseInt0(textOf(firstChild(value, "SourceY"))) + parseInt0(textOf(firstChild(value, "TargetY")))) / 2,
       },
+      sourcePoint: readPoint(value, "Source"),
+      targetPoint: readPoint(value, "Target"),
     },
   };
+}
+
+function readPoint(value: Element, end: "Source" | "Target"): Point | null {
+  const xText = textOf(firstChild(value, `${end}X`)), yText = textOf(firstChild(value, `${end}Y`));
+  const point = { x: Number(xText), y: Number(yText) };
+  return xText && yText && Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
+}
+
+// TMT keeps a connector end unattached when it was dropped on a shape
+// without snapping to it. An end lying on exactly one node of the tab
+// (outline included, within a small tolerance) is attached to that node.
+const SNAP_TOLERANCE = 6;
+
+function nodeAtPoint(nodes: ParsedNode[], point: Point | null): string | null {
+  if (!point) return null;
+  const hits = new Set(nodes.filter(({ sourceBounds: { position, size } }) =>
+    point.x >= position.x - SNAP_TOLERANCE && point.x <= position.x + size.width + SNAP_TOLERANCE &&
+    point.y >= position.y - SNAP_TOLERANCE && point.y <= position.y + size.height + SNAP_TOLERANCE,
+  ).map(node => node.id));
+  return hits.size === 1 ? [...hits][0] : null;
 }
 
 // ---- Surface walk -------------------------------------------------------
@@ -592,7 +813,7 @@ interface ParsedSurface {
   lineBoundaries: number;
 }
 
-function parseSurface(surface: Element, diagnostics: string[]): ParsedSurface {
+function parseSurface(surface: Element, diagnostics: string[], notices: ImportNotices, catalog: TemplateCatalog | null): ParsedSurface {
   const nativeId = textOf(firstChild(surface, "Guid"));
   const out: ParsedSurface = {
     id: nativeId ? validGuid(nativeId) : uid("s"),
@@ -616,25 +837,34 @@ function parseSurface(surface: Element, diagnostics: string[]): ParsedSurface {
     for (const entry of childElements(borders, "KeyValueOfguidanyType")) {
       const value = validateEntry(entry, seen);
       const parsed = parseBorderEntry(entry);
+      const extras = readExtras(value, catalog);
+      const objectId = textOf(firstChild(value, "Guid")).toLowerCase();
       if (parsed.kind === "node" && parsed.node) {
-        parsed.node.scopeReason = readNodeScope(value, parsed.node, out.name, diagnostics);
+        parsed.node.scopeReason = readNodeScope(value, parsed.node, notices);
         if (typeof parsed.node.role !== "string") {
           diagnostics.push(`Node ${parsed.node.id} on "${out.name}": ${parsed.node.role.invalid}. Retained as an unresolved DFD override, not a verified Process.`);
         }
+        parsed.node.description = [
+          parsed.node.description || (extras.stencil.status === "generic" ? "" : `TMT stencil: ${extras.stencil.label}`),
+          ...describeExtras(extras),
+        ].filter(Boolean).join("\n");
+        reportExtras(notices, "node", parsed.node.id, parsed.node.title, extras, true);
         out.nodes.push(parsed.node);
       } else if (parsed.kind === "boundary" && parsed.boundary) {
+        parsed.boundary.securitySubtype = templateBoundarySubtype(extras.stencil);
         out.boundaries.push(parsed.boundary);
-        const props = firstChild(value, "Properties");
-        if (["true", "1"].includes(textOf(findPropertyValue(props, "Out Of Scope"))) ||
-            textOf(findPropertyValue(props, "Reason For Out Of Scope"))) {
-          diagnostics.push(`Boundary scope on "${out.name}" is not mapped; only node scenario scope is supported.`);
+        reportExtras(notices, "boundary", parsed.boundary.id, parsed.boundary.title, extras, false);
+        if (readElementScope(value)) {
+          notices.add("scope:boundary", "boundary", parsed.boundary.id, parsed.boundary.title, who =>
+            `Out Of Scope on ${who}: not imported; SDS scopes nodes, not boundaries.`);
         }
       } else if (parsed.kind === "annotation" && parsed.annotation) {
         out.annotations.push(parsed.annotation);
+        reportExtras(notices, "annotation", parsed.annotation.id, parsed.annotation.text, extras, false);
       } else {
         diagnostics.push(`Unsupported border ${textOf(firstChild(value, "Guid"))} on "${out.name}" is omitted.`);
+        reportExtras(notices, "element", objectId, objectId, extras, false);
       }
-      reportExtraProperties(value, out.name, diagnostics);
     }
   }
 
@@ -643,23 +873,42 @@ function parseSurface(surface: Element, diagnostics: string[]): ParsedSurface {
     for (const entry of childElements(lines, "KeyValueOfguidanyType")) {
       const value = validateEntry(entry, seen);
       const parsed = parseLineEntry(entry);
+      const extras = readExtras(value, catalog);
+      const objectId = textOf(firstChild(value, "Guid")).toLowerCase();
       if (parsed.kind === "edge" && parsed.edge) {
+        const { stencil } = extras;
+        parsed.edge.description = [
+          stencil.status === "generic" ? "" : `TMT stencil: ${stencil.label}`,
+          ...describeExtras(extras),
+        ].filter(Boolean).join("\n");
+        reportExtras(notices, "flow", parsed.edge.id, parsed.edge.title, extras, true);
+        const scope = parsed.edge.tmtScope = readElementScope(value);
+        if (scope) {
+          notices.add(scope.enabled ? "scope:flow" : "scope:flow-stale", "flow", parsed.edge.id, parsed.edge.title, who => scope.enabled
+            ? `Out Of Scope on ${who}: kept in the description but not applied; SDS scopes nodes, not flows.`
+            : `Scope reason without Out Of Scope set on ${who}: kept in the description; scope is not applied.`);
+        }
         out.edges.push(parsed.edge);
       } else if (parsed.kind === "lineBoundary") {
         out.lineBoundaries++;
+        reportExtras(notices, "line boundary", objectId, objectId, extras, false);
       } else {
         diagnostics.push(`Unsupported line ${textOf(firstChild(value, "Guid"))} on "${out.name}" is omitted.`);
-      }
-      reportExtraProperties(value, out.name, diagnostics);
-      const props = firstChild(value, "Properties");
-      if (["true", "1"].includes(textOf(findPropertyValue(props, "Out Of Scope"))) ||
-          textOf(findPropertyValue(props, "Reason For Out Of Scope"))) {
-        diagnostics.push(`Flow/boundary scope on "${out.name}" is not mapped; only node scenario scope is supported.`);
+        reportExtras(notices, "element", objectId, objectId, extras, false);
       }
     }
   }
 
   return out;
+}
+
+// SDS scopes nodes per scenario; TMT scope on flows and boundaries has no
+// SDS equivalent.
+function readElementScope(value: Element): TmtScope | undefined {
+  const props = firstChild(value, "Properties");
+  const enabled = ["true", "1"].includes(textOf(findPropertyValue(props, "Out Of Scope")));
+  const reason = textOf(findPropertyValue(props, "Reason For Out Of Scope"));
+  return enabled || reason ? { enabled, reason } : undefined;
 }
 
 // ---- Entry point --------------------------------------------------------
@@ -712,7 +961,9 @@ export function parseTm7(xmlText: string): Tm7ImportResult {
 
   validateSerialization(doc.documentElement);
   const diagnostics: string[] = [];
-  const parsedSurfaces = surfaces.map(surface => parseSurface(surface, diagnostics));
+  const catalog = readTemplateCatalog(doc.documentElement);
+  const notices = new ImportNotices();
+  const parsedSurfaces = surfaces.map(surface => parseSurface(surface, diagnostics, notices, catalog));
   const surfaceIds = new Set<string>();
   const objectKinds = new Map<string, string>();
   for (const surface of parsedSurfaces) {
@@ -737,8 +988,6 @@ export function parseTm7(xmlText: string): Tm7ImportResult {
     const section = firstChild(doc.documentElement, name);
     if (textOf(section)) diagnostics.push(`${name} content is not imported.`);
   }
-  const knowledgeBase = firstChild(doc.documentElement, "KnowledgeBase");
-  if (knowledgeBase) diagnostics.push("Template definitions, rules and custom stencil behavior are not imported; only supported native drawing properties are mapped.");
 
   // ---- Cross-tab dedup ----
   //
@@ -771,7 +1020,8 @@ export function parseTm7(xmlText: string): Tm7ImportResult {
         }
         if (previous.title !== n.title || previous.serviceTreeId !== n.serviceTreeId ||
             previous.description !== n.description || JSON.stringify(previous.position) !== JSON.stringify(n.position)) {
-          diagnostics.push(`Shared node ${n.id} has different labels, metadata or positions across tabs; the first occurrence is retained.`);
+          notices.add("shared-node", "node", n.id, previous.title, who =>
+            `Shared ${who} have different labels, metadata or positions across tabs; the first occurrence is retained.`);
         }
         continue;
       }
@@ -791,15 +1041,17 @@ export function parseTm7(xmlText: string): Tm7ImportResult {
     for (const b of surf.boundaries) {
       const previous = boundariesByGuid.get(b.id);
       if (previous) {
-        if (previous.title !== b.title || JSON.stringify(previous.position) !== JSON.stringify(b.position) ||
+        if (previous.title !== b.title || previous.securitySubtype !== b.securitySubtype || JSON.stringify(previous.position) !== JSON.stringify(b.position) ||
             JSON.stringify(previous.size) !== JSON.stringify(b.size)) {
-          diagnostics.push(`Shared boundary ${b.id} differs across tabs; the first occurrence is retained.`);
+          notices.add("shared-boundary", "boundary", b.id, previous.title, who =>
+            `Shared ${who} differ across tabs; the first occurrence is retained.`);
         }
         continue;
       }
       boundariesByGuid.set(b.id, {
         id: b.id,
         type: "security",
+        ...(b.securitySubtype ? { securitySubtype: b.securitySubtype } : {}),
         title: b.title,
         position: b.position,
         size: b.size,
@@ -831,7 +1083,8 @@ export function parseTm7(xmlText: string): Tm7ImportResult {
     for (const node of surf.nodes) {
       const inside = containsRect(boundary, node.sourceBounds);
       if (containment.has(node.id) && containment.get(node.id) !== inside) {
-        diagnostics.push(`Shared boundary ${boundary.id} has different containment for node ${node.id} across tabs; the first occurrence is retained.`);
+        notices.add("shared-containment", "boundary", boundary.id, boundary.title, who =>
+          `Boundary containment differs across tabs for ${who}; the first occurrence is retained.`);
       } else {
         containment.set(node.id, inside);
       }
@@ -842,12 +1095,54 @@ export function parseTm7(xmlText: string): Tm7ImportResult {
   }
 
   // Each connector must resolve to node occurrences on its own tab.
+  const isLoose = (end: string) => !end || end === ZERO_GUID;
+  const realEndpoints = new Map<string, { source?: string; target?: string }>();
+  for (const surf of parsedSurfaces) for (const e of surf.edges) {
+    const ends = realEndpoints.get(e.id) ?? {};
+    if ((!isLoose(e.source) && ends.source && ends.source !== e.source) ||
+        (!isLoose(e.target) && ends.target && ends.target !== e.target)) {
+      throw new Tm7ImportError(`Flow ${e.id} has conflicting endpoints across tabs.`);
+    }
+    if (!isLoose(e.source)) ends.source ??= e.source;
+    if (!isLoose(e.target)) ends.target ??= e.target;
+    realEndpoints.set(e.id, ends);
+  }
+  // Reconcile all drawing-only candidates before mutating any occurrence.
+  // Unlike genuine declarations, contradictory guesses must not reject a file.
+  const candidates = new Map<ParsedEdge, { source: string; target: string }>();
+  const inferredEndpoints = new Map<string, { source: string; target: string }>();
+  const inferredConflicts = new Set<string>();
+  for (const surf of parsedSurfaces) for (const e of surf.edges) {
+    if (!e.endpointMissing) continue;
+    const known = realEndpoints.get(e.id)!;
+    const source = isLoose(e.source) ? nodeAtPoint(surf.nodes, e.sourcePoint) : e.source;
+    const target = isLoose(e.target) ? nodeAtPoint(surf.nodes, e.targetPoint) : e.target;
+    if (!source || !target || source === target ||
+        (known.source && known.source !== source) || (known.target && known.target !== target)) continue;
+    const candidate = { source, target };
+    const previous = inferredEndpoints.get(e.id);
+    if (previous && (previous.source !== source || previous.target !== target)) inferredConflicts.add(e.id);
+    inferredEndpoints.set(e.id, candidate);
+    candidates.set(e, candidate);
+  }
   const declaredEndpoints = new Map<string, { source?: string; target?: string }>();
   for (const surf of parsedSurfaces) {
     const localNodes = new Set(surf.nodes.map(node => node.id));
+    const omitted: { title: string; ends: string; label: boolean }[] = [];
     for (const e of surf.edges) {
-      const sourceMissing = !e.source || e.source === ZERO_GUID;
-      const targetMissing = !e.target || e.target === ZERO_GUID;
+      const candidate = candidates.get(e);
+      if (candidate) {
+        if (inferredConflicts.has(e.id)) {
+          notices.add("inferred-conflict", "flow", e.id, e.title, who =>
+            `Inferred endpoints for ${who} disagree across tabs; loose occurrences remain unattached and are omitted, with labels kept as text annotations.`);
+        } else {
+          Object.assign(e, candidate, { endpointMissing: false });
+          notices.add("snapped", "flow", e.id, e.title, who =>
+            `Connected ${who} to the node each loose end was drawn on in TMT; verify these flows.`);
+        }
+      }
+      const sourceMissing = isLoose(e.source);
+      const targetMissing = isLoose(e.target);
       const declared = declaredEndpoints.get(e.id) ?? {};
       if ((!sourceMissing && declared.source && declared.source !== e.source) ||
           (!targetMissing && declared.target && declared.target !== e.target)) {
@@ -862,7 +1157,6 @@ export function parseTm7(xmlText: string): Tm7ImportResult {
       }
       if (e.endpointMissing) {
         skipped.danglingEdge++;
-        let labelNotice = "No visible label was present.";
         if (e.rawName.length > 0) {
           const annotation: PsTextAnnotation = {
             id: distinctAnnotationId(), text: e.rawName, position: e.labelPosition,
@@ -870,9 +1164,12 @@ export function parseTm7(xmlText: string): Tm7ImportResult {
           };
           annotationsById.set(annotation.id, annotation);
           surf.annotations.push(annotation);
-          labelNotice = `Complete label preserved as annotation ${annotation.id} at the connector endpoint midpoint (source label geometry is not available).`;
         }
-        diagnostics.push(`Omitted unattached flow ${e.id} on "${surf.name}": ${sourceMissing && targetMissing ? "source and target are" : sourceMissing ? "source is" : "target is"} unattached. ${labelNotice}`);
+        omitted.push({
+          title: shortTitle(e.rawName) || shortTitle(e.title),
+          ends: sourceMissing && targetMissing ? "source and target are" : sourceMissing ? "source is" : "target is",
+          label: e.rawName.length > 0,
+        });
         continue;
       }
       const previous = edgesByGuid.get(e.id);
@@ -880,8 +1177,10 @@ export function parseTm7(xmlText: string): Tm7ImportResult {
         if (previous.source !== e.source || previous.target !== e.target) {
           throw new Tm7ImportError(`Flow ${e.id} has conflicting endpoints across tabs.`);
         }
-        if (previous.title !== e.title || JSON.stringify(previous.authenticationTypes) !== JSON.stringify(e.authenticationTypes)) {
-          diagnostics.push(`Shared flow ${e.id} has different labels/authentication across tabs; the first occurrence is retained.`);
+        if (previous.title !== e.title || previous.description !== e.description ||
+            JSON.stringify(previous.authenticationTypes) !== JSON.stringify(e.authenticationTypes)) {
+          notices.add("shared-flow", "flow", e.id, previous.title, who =>
+            `Shared ${who} have different labels, metadata or authentication across tabs; the first occurrence is retained.`);
         }
         continue;
       }
@@ -903,10 +1202,39 @@ export function parseTm7(xmlText: string): Tm7ImportResult {
         sourceHandle,
         targetHandle,
         title: e.title,
-        description: "",
+        description: e.description,
         authenticationTypes: e.authenticationTypes,
         waypoints: [],
       });
+    }
+    if (omitted.length) {
+      const one = omitted.length === 1;
+      const labelled = omitted.filter(flow => flow.label).length;
+      const list = listOf(omitted.map(flow => `${flow.title ? `"${flow.title}"` : "an unlabeled flow"} (${flow.ends} unattached)`), 5, item => item);
+      const labels = labelled === 0 ? "No visible label was present."
+        : labelled < omitted.length ? "Non-empty labels are kept as text annotations."
+        : one ? "Its complete label is kept as a text annotation." : "Their complete labels are kept as text annotations.";
+      diagnostics.push(`Omitted unattached flow${one ? "" : "s"} on "${surf.name}": ${list}. ${labels}`);
+    }
+  }
+
+  // TMT scope SDS cannot apply is kept as description text. This runs after
+  // the cross-tab merge so per-tab scope never makes shared elements differ.
+  const appendLine = (target: { description?: string } | undefined, line: string) => {
+    if (!target || target.description?.split("\n").includes(line)) return;
+    target.description = target.description ? `${target.description}\n${line}` : line;
+  };
+  for (const surf of parsedSurfaces) {
+    for (const n of surf.nodes) {
+      if (n.inactiveScopeReason) {
+        appendLine(nodesByGuid.get(n.id), `TMT scope reason on "${surf.name}" (Out Of Scope not set): ${n.inactiveScopeReason}`);
+      }
+    }
+    for (const e of surf.edges) {
+      if (!e.tmtScope || e.endpointMissing) continue;
+      appendLine(edgesByGuid.get(e.id), e.tmtScope.enabled
+        ? `TMT Out Of Scope on "${surf.name}"${e.tmtScope.reason ? `: ${e.tmtScope.reason}` : " (no reason given)"}`
+        : `TMT scope reason on "${surf.name}" (Out Of Scope not set): ${e.tmtScope.reason}`);
     }
   }
 
@@ -981,6 +1309,14 @@ export function parseTm7(xmlText: string): Tm7ImportResult {
     deviations: [],
     workItems: [],
   };
+
+  diagnostics.push(...notices.messages());
+  const kept = notices.keptSummary();
+  if (catalog) {
+    diagnostics.push(`TMT template${catalog.name ? ` "${catalog.name}"` : ""}: its threat-generation rules are not imported; stencil names${kept ? ` and property values on ${notices.keptCounts()}` : ""} are kept in descriptions.`);
+  } else if (kept) {
+    diagnostics.push(`Property ${kept}; they are not evaluated.`);
+  }
 
   return {
     diagnostics: [...new Set(diagnostics)],

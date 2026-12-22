@@ -10,6 +10,7 @@ import ts from "typescript";
 import * as Y from "yjs";
 
 const contract = await import("../../shared/designContract.ts");
+const workflowContract = await import("../../shared/workflowContract.ts");
 const guidanceContract = await import("../../shared/aiDesignGuidance.ts");
 const { applyDesignerResult, buildDesignerContext, designerDocumentKey, describeDesignerChanges } = await import("../../src/threatModelDesigner.ts");
 const { containsRect, boundaryRect, nodeRect } = await import("../../src/boundaryGeometry.ts");
@@ -540,7 +541,13 @@ test("designer: clarification is a no-op; stale semantic changes differ but meas
   const context = buildDesignerContext(created, created.scenarios[0].id, catalog);
   assert.equal("position" in context.nodes[0], false);
   assert.equal("sample" in context.data[0], false);
-  assert.throws(() => buildDesignerContext(created, null, catalog), /Choose a scenario/);
+  // A null scenario designs a separate scenario without exposing or changing existing ones.
+  assert.deepEqual(buildDesignerContext(created, null, catalog).nodes, []);
+  const second = applyDesignerResult(created, null, draft(), catalog);
+  assert.equal(second.doc.scenarios.length, 2);
+  assert.notEqual(second.scenarioId, created.scenarios[0].id);
+  assert.deepEqual(second.doc.scenarios[0], created.scenarios[0]);
+  assert.equal(second.doc.scenarios[1].nodeIds.some(id => created.scenarios[0].nodeIds.includes(id)), false);
   const outOfScope = draft();
   outOfScope.design.nodes[0].id = created.nodes[0].id;
   created.scenarios.push({ ...created.scenarios[0], id: "other", nodeIds: [], edgeIds: [], boundaryIds: [] });
@@ -1287,6 +1294,7 @@ test("designer API: uses existing identity/endpoint with isolated generation pol
   run(name => {
     if (name === "../../shared/designContract") return contract;
     if (name === "../../shared/aiDesignGuidance") return guidanceContract;
+    if (name === "../../shared/workflowContract") return workflowContract;
     if (name === "@azure/identity") return { DefaultAzureCredential: class { async getToken() { return { token: "synthetic" }; } } };
     throw new Error(`Unexpected module ${name}`);
   }, module, module.exports,

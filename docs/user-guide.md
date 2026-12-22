@@ -10,6 +10,7 @@ such as Firefox, Microsoft Edge, or Google Chrome.
 1. [What SecureDesignStudio is](#1-what-securedesignstudio-is)
 2. [How to install and run](#2-how-to-install-and-run)
 3. [Start the support-case walkthrough](#3-start-the-support-case-walkthrough)
+   - [Start from design documents or an existing diagram](#start-from-design-documents-or-an-existing-diagram)
 4. [Walk through the calls in sequence](#4-walk-through-the-calls-in-sequence)
 5. [Review the support-case design](#5-review-the-support-case-design)
 
@@ -387,8 +388,13 @@ this exercise for now. Your manual model still works without AI.
    **Create your first scenario**, then choose **Create**.
    This gives AI an empty scenario without changing your saved manual file.
 3. **Ask AI to build the sample.** With **Submit a support case** selected in
-   the top **Scenario** dropdown, choose **File > Design with AI**.
-   Paste this prompt into the **Threat Model Designer** and press Enter:
+   the top **Scenario** dropdown, choose **File > Design with AI**. The
+   **AI Assistant** opens on its **Design with AI** tab. Check the
+   **AI provider** (and, for GitHub Copilot, the **Model**) above the tabs,
+   choose **Describe your system**, under **Build into** choose
+   **Add to “Submit a support case”**, paste this prompt into
+   **What would you like to design or change?**, and choose **Build design**
+   (or press Ctrl/Cmd+Enter):
 
    ```text
    Build a fictional "Submit a support case" workflow for a training exercise.
@@ -421,12 +427,13 @@ this exercise for now. Your manual model still works without AI.
    HTTPS and its authentication method. In **Privacy**, check that `Case text`
    is attached under **Data in request** on both flows.
    AI can make mistakes; do not assume the prompt was followed exactly.
-5. **Correct anything missing.** Use the same Designer dialog for a specific
-   follow-up, for example:
+5. **Correct anything missing.** The wizard's **Build** step shows the result.
+   Type a specific follow-up into **Refine the design** and choose
+   **Apply refinement**, for example:
    `The Store case flow is missing Case text in its request data. Attach the
    existing Case text item to that flow; do not create another data item.`
    You can also edit the diagram manually. Each applied AI response is one
-   Undo step. Choose **Collapse** to make more room for checking the canvas.
+   Undo step; **Undo model change** and **Redo** are also on the Build step.
 6. **Complete retention and the explanation.** Select Support API and set
    `Case text` retention to **Processing only (no storage)** in **Privacy**.
    On Case store, choose **Storage ≥ 48 hours**.
@@ -446,12 +453,124 @@ this exercise for now. Your manual model still works without AI.
 and explanations remain practice assumptions. AI does not deploy resources or
 discover your services.
 
-The Designer shows which configured endpoint receives your prompt and model
-context. Generated model content is saved in `.tma`; the chat and unfinished
-prompt are not. **Stop generating** or closing the dialog cancels a pending
-request. Switching models or scenarios clears the conversation.
-**Review > Design Assistant** is the separate chat and analysis experience,
-not the command used to build this sample.
+Prompts and model context go to the provider selected above the AI Assistant
+tabs; **About** shows the configured endpoint. Generated model content is saved
+in `.tma`; the conversation and unfinished prompt are not. **Stop** or closing
+the inspector cancels a pending request. Switching AI providers or scenarios
+starts a new design conversation. The same provider and model are used by
+**AI Analysis**, **Design with AI** and **Chat**.
+
+#### Start from design documents or an existing diagram
+
+Try building the fictional support-case model from two short design documents
+instead of a prose prompt. This is an alternative to the preceding AI exercise:
+use a fresh model with an empty **Submit a support case** scenario, and confirm
+your [AI provider is connected](#start-with-the-optional-ai-assistant).
+
+1. **Create two sample files.** Save these snippets in the same folder:
+
+   **`architecture.md`**
+
+   ```markdown
+   # Submit a support case
+
+   Support web calls Support API to submit Case text. Support API writes
+   Case text to Case store.
+
+   Support API and Case store are inside the Support service trust boundary.
+   Support web is outside it.
+   ```
+
+   **`flow-security.txt`**
+
+   ```text
+   Submit case: Support web -> Support API; HTTPS; Entra user.
+   Store case: Support API -> Case store; HTTPS; Managed identity.
+   The retention period for Case text has not been decided.
+   ```
+
+2. **Load and draft.** Open **File > Design with AI** and, in step 1 of the
+   wizard, choose **Start from documents**. Use **Choose folder…** to load
+   the sample folder, or **Choose files…** to select both files. Check that
+   two documents are listed. Leave **Focus** blank and choose
+   **Draft diagram with AI**. The wizard moves to **Review** and the draft
+   opens as a rendered diagram in the main window; the model is not changed yet.
+   The files appear as one list with the folder shown once, each file's type
+   and size, and a total. Drafting usually takes under a minute and the wizard
+   shows the elapsed seconds; **Stop** cancels it. The action buttons stay
+   pinned at the bottom of the panel, so you never have to scroll to reach them.
+3. **Review the draft.** Your Mermaid may look different, but it should show
+   the same three components, two directed flows, and trust boundary:
+
+   ```mermaid
+   flowchart LR
+     web["Support web"]
+     subgraph support["Support service"]
+       api["Support API"]
+       store[("Case store")]
+     end
+     web -->|"Submit case: Case text; HTTPS; Entra user"| api
+     api -->|"Store case: Case text; HTTPS; Managed identity"| store
+   ```
+
+   Use zoom, **Fit** and **100%** in the main-window preview (flow labels
+   appear once you zoom in), and **Close** or Escape to return to the canvas.
+   If an arrow is reversed or a node is in the wrong boundary, choose
+   **Edit source**, correct it, then **Refresh in main window**.
+   Read the assumptions and open questions. Retention is undecided in the
+   source; do not treat a suggested retention period as a decision.
+4. **Build and verify.** Choose **Build model**. When a scenario is already
+   open, **Build into** defaults to **New scenario**: the design gets its own
+   scenario and the canvas shows only that design, so earlier designs are not
+   mixed in. Choose **Add to “<scenario>”** only to extend the open scenario.
+   On the canvas, check that the first flow crosses into **Support service**
+   and the second stays inside it. The **Your design is on the canvas** card
+   counts the components, data flows and trust boundaries in the scenario;
+   **Show whole design** fits them in view and **Continue to AI Analysis**
+   moves on to the review. The assistant's explanation and the **Build details**
+   are below the buttons. Inspect both flows under **Properties > General /
+   Security** to confirm the protocol and authentication. Use **Undo model
+   change** to discard the generated model change and refine the draft.
+   Undoing a refinement keeps the generated scenario and conversation;
+   undoing its creation returns you to the scenario that was open before.
+
+**If a build fails or times out.** Not every GitHub Copilot model can return the
+structured output a build needs, and large documents can take over a minute.
+When a build fails, the wizard shows the reason beside the action buttons. If
+another model is known to work, such as **GPT-6.2 Sol**, choose **Retry with
+GPT-6.2 Sol**: the wizard switches **Model** (above the tabs) and reruns the
+same request. SDS never changes your model without that click, and nothing is
+applied to the model until a build succeeds.
+
+**Already have a diagram?** Choose **Start from a diagram**, then paste Mermaid
+or PlantUML text into **Diagram source** or use **Load diagram file…**.
+Choose **Preview diagram**, review it, and choose **Build model**. Mermaid
+flowcharts render in the preview; other diagram text is still sent for the
+build. The diagram source limit is 60,000 characters; one build response can
+add at most 24 nodes and 48 flows.
+
+**Importing Word and PowerPoint.** **Choose files…** and **Choose folder…**
+also accept `.docx` and `.pptx`. SDS extracts text from the Word document body
+(including tables) and from PowerPoint slides in presentation order, in your
+browser, using the browser's built-in decompression and XML parser (no
+conversion library). Images, embedded objects, and speaker notes are not
+included. Expand **Skipped files** to see which files weren't loaded and why,
+for example Office temporary lock files (`~$…`), legacy `.doc`/`.ppt` (save
+them as `.docx`/`.pptx`), spreadsheets, images and Visio diagrams.
+PDFs, including scanned PDFs, are not yet supported; export them to text first.
+
+**Working with large documents.** Mermaid drafting accepts up to 40 supported
+files, at most **10 MB per document**. For Office files, the limit applies
+both to the original file and to the unpacked XML used for extraction.
+SDS sends the loaded text in one request, with a **12 MB total limit** including
+JSON overhead. A 10 MB file and a 3 MB file won't fit together. If the request
+is too large or the provider rejects it, select fewer documents or make a
+smaller copy scoped to the scenario. SDS does not chunk or truncate the
+drafting request. See [AI request limits](bring-your-own-ai.md#document-hand-off-and-change-review-requests).
+
+Only use documents you can share with the configured provider. Do not include
+secrets or real customer data. The source files and diagram text are not saved
+in `.tma`; only the resulting model is.
 
 <a id="6-using-sequence-view"></a>
 
@@ -563,6 +682,27 @@ also work with the manual work item you created earlier if AI is unavailable.
 AI results vary. The example concerns below help you understand the controls;
 they are not promises that AI will return those findings.
 
+#### Read the analysis snapshot
+
+**Review first** highlights the highest-severity open AI finding. Collapse the
+snapshot to keep that headline and the open counts visible. The node and flow
+counts describe the scenario when it was analyzed, not later edits.
+
+- **Recommended actions** shows every open Critical and High recommendation.
+  Expand Medium or Low separately, or choose **Show all actions**. This does
+  not send another AI request.
+- **View finding** opens the matching record in Findings. Check its evidence
+  before creating an issue or work item. **Back to AI Assistant** returns to
+  your place. Resolving a finding removes its action; reopening restores it.
+- **Missing from the diagram** lists questions to ask the owner. A missing
+  description is not proof that a control is absent.
+- **Good to know · Review coverage** explains what the AI reviewed and what
+  it could not assess. These sections appear when the review supplies them.
+
+**No open AI findings** does not certify the design. If **Partial review**
+appears, the provider returned more than the 25 findings retained per review.
+Consider reviewing smaller scenarios separately.
+
 #### Use the STRIDE view
 
 1. **Open the combined review.** Choose **Review > Findings**.
@@ -655,6 +795,42 @@ Deleting an AI finding does not delete an Issue or Work item already created
 from it. It can appear again in a later AI analysis.
 Do not delete a concern merely because the diagram labels a control as present;
 the label alone does not prove the control is implemented.
+
+#### Hand off security requirements to developers
+
+After you triage the findings, turn the reviewed scenario into requirements
+that developers and AI coding agents can implement and test.
+
+1. In **Review > Design Assistant**, under **Developer hand-off**, choose
+   **Generate security requirements**.
+2. AI returns numbered requirements (`SR-1`, `SR-2`, …), each with a
+   MUST/SHOULD/COULD priority, a category, the nodes, flows or boundaries it
+   applies to, acceptance criteria and verification steps. It grounds them in
+   the scenario, its open Issues, active AI findings from a saved analysis of
+   that same scenario (including findings whose graph targets were removed),
+   and accepted Work items.
+3. Choose **Download Markdown** to save
+   `<scenario>-security-requirements.md`, or **Copy Markdown** to paste it into
+   a work item, pull request or coding-agent prompt.
+
+The hand-off is a proposal. A security owner must review it before it is used
+as acceptance criteria. References that AI invents are dropped, and the
+hand-off is not saved in `.tma`; generate it again after the model changes.
+
+#### Review the impact of changes with AI
+
+When a design changes between review rounds, focus the AI review on what
+changed.
+
+1. Choose **File > Compare to previous** and select the earlier `.tma`.
+2. In **Review > Changes**, choose **Review impact with AI**. In the Design
+   Assistant analysis view, you can also choose **Review N changes with AI**.
+3. SDS sends the change list for the current scenario, together with the
+   current model, and runs **AI Analysis** focused on the security and privacy
+   impact of those changes. Changes scoped to other scenarios are excluded,
+   and at most 200 changes are sent.
+4. Triage the findings as usual. The change review replaces the scenario's
+   previous AI analysis.
 
 #### Export the accepted work as CSV
 

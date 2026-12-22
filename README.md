@@ -56,8 +56,8 @@ or certify security/privacy compliance.
 ## Optional AI and services
 
 The **Design Assistant** is opt-in and separate from local **Analyze**.
-Bring an authorized Azure OpenAI/Foundry deployment, Claude Code, or Codex CLI
-subscription. AI can propose a design, discuss it in Chat, and suggest review
+Bring an authorized Azure OpenAI/Foundry deployment, Claude Code, Codex CLI, or
+GitHub Copilot subscription. AI can propose a design, discuss it in Chat, and suggest review
 findings. **Simulate breach** illustrates a path using retained AI findings and
 connected flows; it does not execute an attack or verify a vulnerability.
 Complete the manual walkthrough first. For optional provider setup, use

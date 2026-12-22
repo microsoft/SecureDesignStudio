@@ -9,6 +9,7 @@ import { modelFixture } from "../browser/fixture.mjs";
 
 const contract = await import("../../shared/aiDesignGuidance.ts");
 const designContract = await import("../../shared/designContract.ts");
+const workflowContract = await import("../../shared/workflowContract.ts");
 const adoContract = await import("../../shared/adoContract.ts");
 const { normalizeDoc } = await import("../../src/store.tsx");
 const { buildDesignerContext, buildDesignPlanContext } = await import("../../src/threatModelDesigner.ts");
@@ -339,6 +340,7 @@ test("AI guidance: synthetic API requests keep malicious reference text out of t
     name => {
       if (name === "../../shared/designContract") return designContract;
       if (name === "../../shared/aiDesignGuidance") return contract;
+      if (name === "../../shared/workflowContract") return workflowContract;
       if (name === "@azure/identity") return { DefaultAzureCredential: class { async getToken() { tokens++; return { token: "synthetic" }; } } };
       throw new Error(`Unexpected module ${name}`);
     }, module, module.exports,
@@ -388,6 +390,7 @@ test("AI guidance: real browser transport rejects oversize before fetch and repl
       if (name === "./services") return { SERVICES: { assistant: { enabled: true, endpoint: "/synthetic" } } };
       if (name === "../shared/designContract") return designContract;
       if (name === "../shared/aiDesignGuidance") return contract;
+      if (name === "../shared/workflowContract") return workflowContract;
       if (name === "./aiDesignGuidance") return guidanceRuntime;
       if (name === "../shared/adoContract") return adoContract;
       throw new Error(`Unexpected dependency ${name}`);

@@ -22,14 +22,6 @@ export function AiProviderSelector() {
     </div>
     <p id={`${id}-notice`} role="status">{loading ? "Checking provider configuration and sign-in..." :
       selected ? `${selected.label}: ${selected.message}` : ""}</p>
-    {capabilities?.providers.some(item => !item.available && item.id !== provider) && <details>
-      <summary>Other provider setup</summary>
-      {capabilities.providers.filter(item => !item.available && item.id !== provider).map(item =>
-        <p key={item.id}>{item.label}: {item.message}</p>)}
-    </details>}
-    <p>Prompts and included model context go to the selected provider. Claude and Codex use your subscription allowance.
-      OpenAI-compatible endpoints use your explicitly configured server and its data-handling policy.
-      Switching providers starts a new conversation; it does not change the diagram.</p>
     {error && <p role="alert">{error}</p>}
   </div>;
 }

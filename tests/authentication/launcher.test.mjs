@@ -8,7 +8,8 @@ import { LaunchError, checkNode, configuredValue, descendantPids, descendantsFro
 
 // Synthetic dependencies, mirroring the mocks in ai-launcher.test.mjs.
 function fakeDeps({ platform = "linux", ready = true, malformed = false, interactive = false, answers = ["2"],
-  hasAz = true, signedIn = true, func = "/synthetic/func", modules = true, unhealthy = [], installExit = 0, busy = [], env = {} } = {}) {
+  hasAz = true, signedIn = true, func = "/synthetic/func", modules = true, unhealthy = [], installExit = 0, busy = [], env = {},
+  githubToken = "gho_SYNTHETIC" } = {}) {
   const state = { lines: [], npm: [], dependencyChecks: [], preflights: 0, azCalls: 0, funcCalls: 0, probes: [] };
   const deps = {
     platform,
@@ -24,8 +25,10 @@ function fakeDeps({ platform = "linux", ready = true, malformed = false, interac
     portFree: async port => !busy.includes(port),
     interactive: () => interactive,
     ask: async () => answers.shift() ?? "",
-    preflight: provider => {
+    githubToken: () => githubToken,
+    preflight: (provider, childEnv) => {
       state.preflights++;
+      state.preflightEnv = childEnv;
       if (malformed) return { exitCode: 2, readiness: null };
       return { exitCode: ready ? 0 : 1, readiness: { id: provider, label: provider, available: ready,
         message: ready ? "Synthetic isolated consumer CLI ready." : "Synthetic CLI unavailable or subscription sign-in missing.",
@@ -60,6 +63,38 @@ test("launcher: plain mode installs once and starts Vite without AI settings", a
   assert.deepEqual(result.state.npm.map(call => call.args.join(" ")), ["ci", "run dev"]);
   assert.deepEqual(result.state.npm[1].env, {});
   assert.equal(result.state.preflights + result.state.azCalls + result.state.funcCalls, 0);
+});
+
+test("launcher: option 5 uses Copilot through the existing cross-platform wrapper", async () => {
+  const result = await run(["--ai"], { interactive: true, answers: ["5"], modules: false });
+  assert.equal(result.status, 0, result.text());
+  assert.match(result.text(), /5\. GitHub Copilot/);
+  assert.deepEqual(result.state.npm.map(call => call.args), [["ci"], ["run", "dev:ai:local"]]);
+  assert.equal(result.state.preflightEnv.SDS_GITHUB_TOKEN, "gho_SYNTHETIC");
+  assert.equal(result.state.npm[0].env.SDS_GITHUB_TOKEN, undefined);
+  assert.equal(result.state.npm[1].env.SDS_GITHUB_TOKEN, "gho_SYNTHETIC");
+  assert.equal(result.state.azCalls + result.state.funcCalls, 0);
+  assert.doesNotMatch(result.text(), /gho_SYNTHETIC/);
+});
+
+test("launcher: Copilot diagnostics do not install, start or fall back on authentication failure", async () => {
+  for (const githubToken of ["", "ghp_SYNTHETIC"]) {
+    const result = await run(["--ai", "--provider", "githubcopilot", "--diagnose-provider"], { githubToken });
+    assert.equal(result.status, 1);
+    assert.equal(result.state.npm.length + result.state.preflights, 0);
+    assert.doesNotMatch(result.text(), /ghp_SYNTHETIC/);
+  }
+  const ready = await run(["--ai", "--provider", "githubcopilot", "--diagnose-provider"]);
+  assert.equal(ready.status, 0, ready.text());
+  assert.equal(ready.state.npm.length, 0);
+});
+
+test("launcher: option 4 preserves explicit Responses API startup without Azure", async () => {
+  const result = await run(["--ai"], { interactive: true, answers: ["4"] });
+  assert.equal(result.status, 0, result.text());
+  assert.equal(result.state.npm.at(-1).env.SDS_AI_PROVIDER, "openai-compatible");
+  assert.equal(result.state.npm.at(-1).env.SDS_LOCAL_AI_CLI_ONLY, "0");
+  assert.equal(result.state.azCalls + result.state.funcCalls, 0);
 });
 
 test("launcher: healthy direct dependencies are reused", async () => {

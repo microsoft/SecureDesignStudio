@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFile, readdir, stat } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
-import { unzipSync, strFromU8 } from "fflate";
+import { unzipSync, strFromU8, zipSync } from "fflate";
 import { DOMParser } from "@xmldom/xmldom";
 import { modelFixture, autosaveKey, publicPowerPlatformPrompt, publicPowerPlatformDesignFixture } from "./fixture.mjs";
 import { until } from "./harness.mjs";
@@ -525,6 +525,77 @@ test("production: Create work item transfers full finding context and severity a
   });
 });
 
+test("production: analysis snapshot prioritizes every open action and restores the exact finding journey", async () => {
+  const review = ["medium", "high", "low", "high", "critical", "high", "high", "high", "high"].map((severity, i) => ({
+    ...findings[0], id: `action-${i}`, title: `Concern ${i}`, severity, recommendation: `Verify control ${i}.`,
+  }));
+  const notes = { openQuestions: ["Who approves access?"], coverageNotes: ["Only supplied flows were reviewed."] };
+  await run(async ({ page, requests }) => {
+    await openAssistant(page);
+    const pane = page.locator(".ps-assistant");
+    const snapshot = pane.locator(".ps-assistant-analysis-summary");
+    const analyze = pane.getByRole("button", { name: "Analyze model", exact: true });
+    await analyze.click();
+    await snapshot.getByText(notes.openQuestions[0]).waitFor();
+    assert.equal(await snapshot.getByText(notes.coverageNotes[0]).isVisible(), false);
+    assert.doesNotMatch(await snapshot.textContent(), /Original AI response|Synthetic narrative/);
+    assert.match(await snapshot.innerText(), /Partial review/);
+    assert.match(await snapshot.innerText(), /2 nodes · 2 flows/);
+    const actions = snapshot.getByRole("button", { name: /^View finding:/ });
+    const actionNames = () => actions.evaluateAll(items => items.map(item => item.getAttribute("aria-label")));
+    const expected = [4, 1, 3, 5, 6, 7, 8, 0, 2].map(i => `View finding: Concern ${i}`);
+    assert.deepEqual(await actionNames(), expected.slice(0, 7));
+    const summary = snapshot.locator(":scope > summary");
+    await summary.click();
+    assert.match(await summary.innerText(), /6 High/);
+    assert.match(await summary.innerText(), /Concern 4/);
+    assert.equal(await actions.count(), 0);
+    await summary.press("Enter");
+    await snapshot.getByRole("button", { name: /Medium · 1 action/ }).press("Enter");
+    assert.deepEqual(await actionNames(), expected.slice(0, 8));
+    await snapshot.getByRole("button", { name: "Show all actions" }).press("Enter");
+    assert.deepEqual(await actionNames(), expected);
+    assert.equal(await snapshot.getByRole("button", { name: "Collapse Medium and Low" })
+      .evaluate(button => button === document.activeElement), true);
+    const low = actions.last();
+    await low.scrollIntoViewIfNeeded();
+    await low.focus();
+    const top = await pane.evaluate(root => root.scrollTop);
+    await low.press("Enter");
+    const detail = commonDetail(page);
+    await detail.getByRole("heading", { name: "Concern 2", exact: true }).waitFor();
+    const back = page.getByRole("button", { name: "Back to AI Assistant", exact: true });
+    await back.click();
+    await until(() => low.evaluate(button => button === document.activeElement), "keyboard focus returned to the same action");
+    assert.ok(Math.abs(await pane.evaluate(root => root.scrollTop) - top) <= 2);
+    assert.deepEqual(await actionNames(), expected);
+    await actions.first().click();
+    await detail.getByRole("button", { name: "Resolve", exact: true }).click();
+    await back.click();
+    assert.match(await summary.innerText(), /Concern 1/);
+    assert.doesNotMatch(await summary.innerText(), /Critical/);
+    await pane.getByRole("button", { name: "Review findings (9)" }).click();
+    await page.getByLabel("Findings status").selectOption("all");
+    await (await openFinding(page, "Concern 4")).getByRole("button", { name: "Reopen", exact: true }).click();
+    await openAssistant(page);
+    assert.match(await summary.innerText(), /Concern 4/);
+    await snapshot.getByText(/Good to know/).click();
+    await snapshot.getByText(notes.coverageNotes[0]).waitFor();
+    await page.setViewportSize({ width: 320, height: 480 });
+    await low.scrollIntoViewIfNeeded();
+    assert.ok(await pane.evaluate(root => root.scrollWidth <= root.clientWidth + 1));
+    assert.equal(requests.length, 1);
+    await analyze.click();
+    await snapshot.getByText("No open AI findings").waitFor();
+    assert.equal(await actions.count(), 0);
+    assert.equal(await snapshot.getByText(notes.openQuestions[0]).isVisible(), true);
+    assert.doesNotMatch(await snapshot.textContent(), /Partial review/);
+    assert.equal(requests.length, 2);
+  }, { designer: true, respond: ({ route, index }) => reply(route, {
+    answer: "Synthetic narrative", references: [], ...notes, findings: index ? [] : review, findingsTruncated: !index,
+  }) });
+});
+
 test("production: saved finding lifecycle preserves copies, reanalysis history and standalone recovery", async () => {
   let portable;
   await run(async ({ page, requests }) => {
@@ -576,6 +647,9 @@ test("production: saved finding lifecycle preserves copies, reanalysis history a
     assert.equal(confirmations.length, 2);
     assert.ok(confirmations.every(dialog => dialog.type === "confirm" && dialog.message.startsWith("Delete this finding?")));
     await openAssistant(page);
+    const brief = page.locator(".ps-assistant-analysis-summary");
+    assert.match(await brief.innerText(), /3 High/);
+    assert.equal(await brief.getByRole("button", { name: /^View finding:/ }).count(), 3);
     await page.getByRole("button", { name: "Analyze model", exact: true }).click();
     await until(async () => (await savedState(page)).doc.findingAnalysis.id !== deleted.findingAnalysis.id, "new review saved");
     const rerun = (await savedState(page)).doc;
@@ -655,7 +729,7 @@ test("production: both AI contexts carry complete saved guidance and accepted fi
     const before = await savedState(page);
     await openDesigner(page);
     await sendDesign(page, "Give advice only.");
-    await designerDialog(page).getByText("Synthetic guidance advice; no changes.", { exact: true }).waitFor();
+    await designSummary(page, "Synthetic guidance advice; no changes.").waitFor();
     const expectedGuidance = [
       { typeId: "nt_browser", definitionSource: "saved", ...guidance, appliesToNodeIds: ["n_api"] },
       ...coreGuidance.filter(type => PLANNED_NODE_TYPES.includes(type.id)).map(type => ({
@@ -681,7 +755,12 @@ test("production: both AI contexts carry complete saved guidance and accepted fi
   }) });
 });
 
-const designerDialog = page => page.getByRole("dialog", { name: "Threat Model Designer", exact: true });
+// Design with AI is the third tab of the AI Assistant inspector panel.
+const designerDialog = page => page.locator(".ps-assistant .ps-assistant-design");
+const designSummary = (page, text) => designerDialog(page).locator(".ps-wizard-summary").filter({ hasText: text });
+const designTab = page => page.locator(".ps-assistant").getByRole("tab", { name: "Design with AI", exact: true });
+const closeInspector = page => page.getByRole("button", { name: "Close inspector", exact: true }).click();
+const globalRedo = page => page.locator(".ps-command-history").getByRole("button", { name: "Redo", exact: true });
 
 test("production designer: empty generated order applies valid edits with a visible sequence warning", async () => {
   await run(async ({ page }) => {
@@ -700,19 +779,158 @@ test("production designer: empty generated order applies valid edits with a visi
 });
 
 const designerPrompt = page => designerDialog(page).getByRole("textbox", { name: "What would you like to design or change?", exact: true });
+const refinePrompt = page => designerDialog(page).getByRole("textbox", { name: "Refine the design", exact: true });
 const reply = (route, body) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
 async function openDesigner(page, first = false) {
   if (first) await page.getByRole("button", { name: "Design with AI", exact: true }).click();
   else {
     await page.locator('button[aria-controls="ps-command-menu-file"]').click();
-    await page.getByRole("menuitem", { name: /Design with AI/ }).click();
+    await page.getByRole("menuitem", { name: /^Design with AI/ }).click();
   }
   await designerDialog(page).waitFor();
+  assert.equal(await designTab(page).getAttribute("aria-selected"), "true");
 }
-async function sendDesign(page, text) {
-  await designerPrompt(page).fill(text);
-  await designerPrompt(page).press("Enter");
+// Sends the first prompt from the Describe step, or a refinement once a result is shown.
+// Existing-scenario edits opt into "Add to …"; pass { target: "new" } to keep the default new scenario.
+async function sendDesign(page, text, { target = "current" } = {}) {
+  const designer = designerDialog(page);
+  const start = designer.getByRole("group", { name: "Starting point", exact: true });
+  await until(async () => await start.isVisible() || await designerPrompt(page).isVisible() || await refinePrompt(page).isVisible(),
+    "design prompt available");
+  if (await start.isVisible()) await start.getByRole("button", { name: /^Describe your system/ }).click();
+  const choice = designer.getByRole("group", { name: "Build into", exact: true });
+  if (await choice.isVisible()) await choice.getByRole("radio", { name: target === "new" ? /^New scenario/ : /^Add to/ }).check();
+  const prompt = await refinePrompt(page).isVisible() ? refinePrompt(page) : designerPrompt(page);
+  await prompt.fill(text);
+  await prompt.press("Control+Enter");
 }
+const designIdle = page => designerDialog(page).locator(".ps-wizard-progress").waitFor({ state: "detached" });
+
+const office = "http://schemas.openxmlformats.org";
+const word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const officeZip = parts => Buffer.from(zipSync(Object.fromEntries(
+  Object.entries(parts).map(([name, content]) => [name, Buffer.from(content)]),
+)));
+const wordDocument = body => `<w:document xmlns:w="${word}"><w:body>${body}</w:body></w:document>`;
+const wordParagraph = text => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+const openDocumentSource = async page => {
+  await openDesigner(page);
+  await designerDialog(page).getByRole("button", { name: /^Start from documents/ }).click();
+  return designerDialog(page);
+};
+
+test("designer: editing a rendered diagram preview retains source editor focus and typing", async () => {
+  await run(async ({ page, requests, importModel }) => {
+    await openDesigner(page);
+    const designer = designerDialog(page);
+    await designer.getByRole("button", { name: /^Start from a diagram/ }).click();
+    await designer.getByRole("textbox", { name: "Diagram source", exact: true })
+      .fill('flowchart LR\n client["Client"] --> api["API"]');
+    await designer.getByRole("button", { name: "Preview diagram", exact: true }).click();
+    const preview = page.locator(".ps-mmd-overlay");
+    await preview.locator("svg").waitFor();
+    await frameSettled(page);
+    await designer.getByRole("button", { name: "Edit source", exact: true }).click();
+    const source = designer.getByRole("textbox", { name: "Diagram source", exact: true });
+    await source.focus();
+    await source.press("Control+End");
+    await source.press("Enter");
+    for (const character of ' api --> store["Store"]') {
+      await page.keyboard.type(character);
+      assert.equal(await source.evaluate(element => element === element.ownerDocument.activeElement), true,
+        "Each live preview update leaves focus in the source editor");
+    }
+    await until(async () => (await preview.locator("svg").textContent()).includes("Store"), "edited diagram rendered");
+    assert.match(await source.inputValue(), /store\["Store"\]$/);
+    await preview.getByRole("button", { name: "Close preview", exact: true }).click();
+    await designer.getByRole("button", { name: "Open in main window", exact: true }).click();
+    await until(async () => preview.getByRole("button", { name: "Close preview", exact: true })
+      .evaluate(element => element === element.ownerDocument.activeElement), "opening preview focuses Close");
+    assert.deepEqual(requests, [], "Previewing authored diagrams does not call AI");
+    await importModel(modelFixture());
+    await preview.waitFor({ state: "hidden" });
+  }, { designer: true });
+});
+
+test("designer: folder import sends Word and PowerPoint text in document order and reports skipped files", async () => {
+  const presentation = `${office}/presentationml/2006/main`;
+  const drawing = `${office}/drawingml/2006/main`;
+  const relations = `${office}/officeDocument/2006/relationships`;
+  const slide = text => `<p:sld xmlns:p="${presentation}" xmlns:a="${drawing}"><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:sld>`;
+  const files = {
+    "design.DOCX": officeZip({
+      "word/document.xml": wordDocument(
+        `<w:p><w:r><w:t>Ingest &amp; </w:t></w:r><w:r><w:t>store</w:t></w:r></w:p>` +
+        `<w:tbl><w:tr><w:tc>${wordParagraph("Database in private subnet")}</w:tc></w:tr></w:tbl>`),
+      "word/media/ignored.png": "not transmitted",
+    }),
+    "review.pptx": officeZip({
+      "ppt/presentation.xml": `<p:presentation xmlns:p="${presentation}" xmlns:r="${relations}"><p:sldIdLst>` +
+        `<p:sldId r:id="second"/><p:sldId r:id="first"/></p:sldIdLst></p:presentation>`,
+      "ppt/_rels/presentation.xml.rels": `<Relationships xmlns="${office}/package/2006/relationships">` +
+        `<Relationship Id="first" Type="${relations}/slide" Target="slides/slide1.xml"/>` +
+        `<Relationship Id="second" Type="${relations}/slide" Target="/ppt/slides/slide2.xml"/></Relationships>`,
+      "ppt/slides/slide1.xml": slide("Storage"),
+      "ppt/slides/slide2.xml": slide("Ingress"),
+    }),
+    "notes.md": "Existing text source",
+    "blank.docx": officeZip({ "word/document.xml": wordDocument("<w:p/>") }),
+    "scan.pdf": "Unsupported PDF",
+  };
+  const folder = await mkdtemp(resolve(root, "sds-office-"));
+  const written = [];
+  try {
+    for (const [name, data] of Object.entries(files)) {
+      const path = resolve(folder, name);
+      await writeFile(path, data);
+      written.push(path);
+    }
+    await run(async ({ page, requests }) => {
+      const designer = await openDocumentSource(page);
+      await designer.getByLabel("Design document folder", { exact: true }).setInputFiles(folder);
+      await designer.getByRole("list", { name: "Loaded documents" }).getByText(/design\.DOCX/).waitFor();
+      assert.match(await designer.locator("p.ps-wizard-note").filter({ hasText: "From folder" }).innerText(), /^From folder sds-office-/);
+      const rows = await designer.getByRole("list", { name: "Loaded documents" }).locator("li").allInnerTexts();
+      assert.ok(rows.every(row => !row.includes("sds-office-")), `The folder is shown once, not on every file: ${rows.join(" | ")}`);
+      assert.match(rows.find(row => row.includes("design.DOCX")), /Word · \d+ bytes/);
+      assert.match(rows.find(row => row.includes("review.pptx")), /PowerPoint · \d+ bytes/);
+      assert.match(rows.at(-1), /^3 files · .* of text$/);
+      await designer.getByText("Skipped 2 files").click();
+      await designer.getByText(/blank\.docx.*No readable text/).waitFor();
+      await designer.getByText(/scan\.pdf.*Unsupported file type\. PDFs are not read yet/).waitFor();
+      await designer.getByRole("button", { name: "Draft diagram with AI", exact: true }).click();
+      await designer.getByRole("button", { name: "Build model", exact: true }).waitFor();
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].mode, "diagram-draft");
+      assert.deepEqual(Object.fromEntries(requests[0].context.documents.map(({ name, text }) => [name.split("/").at(-1), text])), {
+        "design.DOCX": "Ingest & store\nDatabase in private subnet",
+        "review.pptx": "Slide 1\nIngress\n\nSlide 2\nStorage",
+        "notes.md": "Existing text source",
+      });
+    }, { designer: true, respond: ({ route }) => route.fulfill({ json: {
+      answer: "Drafted.", mermaid: "flowchart LR\n  A --> B", assumptions: [], openQuestions: [],
+    } }) });
+  } finally {
+    for (const path of written) await unlink(path);
+    await rmdir(folder);
+  }
+});
+
+test("designer: Office import rejects corrupt input and bounds inflated XML before sending", () =>
+  run(async ({ page, requests }) => {
+    const designer = await openDocumentSource(page);
+    const input = designer.getByLabel("Design documents", { exact: true });
+    await input.setInputFiles({ name: "broken.docx", mimeType: "application/octet-stream", buffer: Buffer.from("not a zip") });
+    await designer.getByRole("alert").filter({ hasText: /Could not read "broken\.docx"/ }).waitFor();
+    const xml = wordDocument(wordParagraph("x".repeat(10_000_001 - wordDocument(wordParagraph("")).length)));
+    const buffer = officeZip({ "word/document.xml": xml });
+    assert.ok(buffer.length < 10_000_000);
+    await input.setInputFiles({ name: "oversized.docx", mimeType: "application/octet-stream", buffer });
+    await designer.getByRole("alert").filter({ hasText: /unpacked Office XML exceeds 10 MB/ }).waitFor();
+    assert.ok(await designer.getByRole("button", { name: "Draft diagram with AI", exact: true }).isDisabled());
+    assert.deepEqual(requests, []);
+  }, { designer: true }));
+
 async function savedState(page) {
   return page.evaluate(async key => {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -764,6 +982,79 @@ async function nativeExport(page) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
+test("production designer: a new design defaults to its own scenario, leaves the open scenario unchanged and Undo returns to it", async () => {
+  await run(async ({ page, requests }) => {
+    await openDesigner(page);
+    const before = await savedState(page);
+    const primary = before.doc.scenarios.find(item => item.id === "s_primary");
+    await designerDialog(page).getByRole("button", { name: /^Describe your system/ }).click();
+    const choice = designerDialog(page).getByRole("group", { name: "Build into", exact: true });
+    assert.equal(await choice.getByRole("radio", { name: /^New scenario/ }).isChecked(), true);
+    await sendDesign(page, "I need a web server to host documents.", { target: "new" });
+    await designSummary(page, /Design applied to the diagram/).waitFor();
+    assert.equal(requests[0].context.scenario, null, "A new scenario sends no existing scenario content");
+    assert.deepEqual(requests[0].context.nodes, []);
+    const created = await savedState(page);
+    assert.equal(created.doc.scenarios.length, before.doc.scenarios.length + 1);
+    assert.deepEqual(created.doc.scenarios.find(item => item.id === "s_primary"), primary);
+    const added = created.doc.scenarios.at(-1);
+    assert.equal(added.name, "Document hosting");
+    assert.equal(added.nodeIds.some(id => primary.nodeIds.includes(id)), false, "The canvas shows only the new design");
+    assert.equal(created.view.activeScenarioId, added.id);
+    const stats = designerDialog(page).getByRole("list", { name: `Contents of ${added.name}`, exact: true });
+    assert.deepEqual((await stats.locator("li").allInnerTexts()).map(text => text.replace(/\s+/g, " ")), [
+      `${added.nodeIds.length} Components`, `${added.edgeIds.length} Data flows`, `${added.boundaryIds.length} Trust boundaries`,
+    ]);
+    await designerDialog(page).getByRole("button", { name: "Continue to AI Analysis", exact: true }).click();
+    assert.equal(await page.locator(".ps-assistant").getByRole("tab", { name: "AI Analysis", exact: true }).getAttribute("aria-selected"), "true");
+    await designTab(page).click();
+    await designerDialog(page).getByRole("button", { name: "Undo model change", exact: true }).click();
+    await designerDialog(page).getByRole("heading", { name: "Design undone", exact: true }).waitFor();
+    const undone = await savedState(page);
+    assert.deepEqual(undone.doc, before.doc);
+    assert.equal(undone.view.activeScenarioId, "s_primary", "Undo returns to the scenario that was open");
+    await designerDialog(page).getByRole("button", { name: "Redo", exact: true }).click();
+    await designerDialog(page).getByRole("heading", { name: "Your design is on the canvas", exact: true }).waitFor();
+    const redone = await savedState(page);
+    assert.deepEqual(redone.doc, created.doc);
+    assert.equal(redone.view.activeScenarioId, added.id);
+  }, { designer: true, respond: ({ route, payload }) => reply(route, syntheticDesign(payload.context)) });
+});
+
+test("production designer: undoing a refinement keeps the generated scenario and session until creation is undone", async () => {
+  await run(async ({ page, requests }) => {
+    await openDesigner(page);
+    const before = await savedState(page);
+    await sendDesign(page, "Create a document service", { target: "new" });
+    await designSummary(page, /Design applied to the diagram/).waitFor();
+    const created = await savedState(page);
+    const scenarioId = created.view.activeScenarioId;
+    assert.notEqual(scenarioId, before.view.activeScenarioId);
+    await sendDesign(page, "Refine the existing web server");
+    await designSummary(page, "Refined the same proposed server.").waitFor();
+    assert.equal(requests[1].context.scenario.id, scenarioId);
+    const designer = designerDialog(page);
+    await designer.getByRole("button", { name: "Undo model change", exact: true }).click();
+    await until(async () => (await savedState(page)).doc.nodes.some(node => node.title === "Proposed web server"),
+      "refinement undone");
+    const undoneRefinement = await savedState(page);
+    assert.deepEqual(undoneRefinement.doc, created.doc);
+    assert.equal(undoneRefinement.view.activeScenarioId, scenarioId,
+      "Undo refinement does not restore the scenario preceding creation");
+    await designer.getByRole("heading", { name: "Your design is on the canvas", exact: true }).waitFor();
+    await designer.getByText("Conversation (2 requests)", { exact: true }).waitFor();
+    assert.equal(await refinePrompt(page).isEnabled(), true, "The design session remains refinable");
+    await designer.getByRole("button", { name: "Undo model change", exact: true }).click();
+    await designer.getByRole("heading", { name: "Design undone", exact: true }).waitFor();
+    const undoneCreation = await savedState(page);
+    assert.deepEqual(undoneCreation.doc, before.doc);
+    assert.equal(undoneCreation.view.activeScenarioId, before.view.activeScenarioId,
+      "Only removing the generated scenario restores the prior selection");
+    await designer.getByText("Conversation (2 requests)", { exact: true }).waitFor();
+  }, { designer: true, respond: ({ route, payload, index }) =>
+    reply(route, syntheticDesign(payload.context, { refine: index === 1 })) });
+});
+
 test("production designer: exact Power Pages prompt sends neutral public choices and retains the intended agent/data architecture", async () => {
   await run(async ({ page, requests, importModel }) => {
     await openDesigner(page, true);
@@ -786,9 +1077,9 @@ test("production designer: exact Power Pages prompt sends neutral public choices
     assert.equal(created.past.length, before.past.length + 1);
     await designerDialog(page).getByRole("button", { name: "Undo model change", exact: true }).click();
     assert.deepEqual((await savedState(page)).doc, before.doc);
+    await designerDialog(page).getByRole("heading", { name: "Design undone", exact: true }).waitFor();
     await designerDialog(page).getByRole("button", { name: "Redo", exact: true }).click();
     assert.deepEqual((await savedState(page)).doc, created.doc);
-    await designerDialog(page).getByRole("button", { name: "Close Threat Model Designer" }).click();
     const portable = await nativeExport(page);
     await importModel(modelFixture());
     await importModel(portable);
@@ -817,12 +1108,15 @@ test("production designer: first prompt, refinement, separate Undo/Redo, native 
   let portable;
   await run(async ({ page, requests, importModel }) => {
     await openDesigner(page, true);
-    await designerDialog(page).getByRole("button", { name: "Close Threat Model Designer" }).click();
-    await page.waitForFunction(() => document.activeElement?.id === "ps-scenario-design");
+    await closeInspector(page);
+    const firstRun = page.getByRole("dialog", { name: "Create your first scenario", exact: true });
+    await firstRun.waitFor();
+    assert.equal(requests.length, 0, "Opening and closing Design with AI sends nothing");
     await openDesigner(page, true);
+    assert.equal(await firstRun.count(), 0, "The first-run dialog stays out of the way while designing");
     const before = await savedState(page);
     await sendDesign(page, "I need a web server to host documents.");
-    await designerDialog(page).getByText(/Design applied to the diagram/).waitFor();
+    await designSummary(page, /Design applied to the diagram/).waitFor();
     const first = await savedState(page);
     assert.equal(first.doc.scenarios.length, 1);
     assert.equal(first.doc.nodes.length, 3);
@@ -840,7 +1134,7 @@ test("production designer: first prompt, refinement, separate Undo/Redo, native 
     assert.equal(requests[0].context.scenario, null);
     assert.deepEqual(requests[0].history, []);
     await sendDesign(page, "Refine the existing web server");
-    await designerDialog(page).getByText("Refined the same proposed server.", { exact: true }).waitFor();
+    await designSummary(page, "Refined the same proposed server.").waitFor();
     const refined = await savedState(page);
     assert.equal(refined.doc.nodes.length, 3);
     assert.deepEqual(refined.doc.nodes.map(node => node.id), first.doc.nodes.map(node => node.id));
@@ -854,11 +1148,11 @@ test("production designer: first prompt, refinement, separate Undo/Redo, native 
     assert.deepEqual((await savedState(page)).doc, first.doc);
     await designerDialog(page).getByRole("button", { name: "Undo model change", exact: true }).click();
     assert.deepEqual((await savedState(page)).doc, before.doc, "Greenfield Undo removes the generated scenario");
-    await designerDialog(page).getByRole("button", { name: "Redo", exact: true }).click();
-    await designerDialog(page).getByRole("button", { name: "Redo", exact: true }).click();
+    const wizardRedo = designerDialog(page).getByRole("button", { name: "Redo", exact: true });
+    await wizardRedo.click();
+    await wizardRedo.click();
     await until(async () => (await savedState(page)).doc.nodes.some(node => node.title === "Refined web server"), "refinement restored");
     assert.deepEqual((await savedState(page)).doc, refined.doc);
-    await designerDialog(page).getByRole("button", { name: "Close Threat Model Designer" }).click();
     portable = await nativeExport(page);
     assert.deepEqual(portable.doc, refined.doc);
     assert.equal(JSON.stringify(portable).includes("I need a web server to host documents."), false, "No conversation persists");
@@ -930,7 +1224,7 @@ test("production designer: gateway replacement removes bypass, reroutes shared f
     assert.deepEqual((await savedState(page)).doc, applied.doc);
 
     await sendDesign(page, "Delete the old API everywhere");
-    await designerDialog(page).getByText("Deleted the old API globally.", { exact: true }).waitFor();
+    await designSummary(page, "Deleted the old API globally.").waitFor();
     const removed = await savedState(page);
     assert.equal(removed.doc.nodes.some(node => node.id === "n_api"), false);
     assert.equal(removed.doc.edges.some(edge => edge.source === "n_api" || edge.target === "n_api"), false);
@@ -940,7 +1234,6 @@ test("production designer: gateway replacement removes bypass, reroutes shared f
     assert.deepEqual((await savedState(page)).doc, applied.doc);
     await designerDialog(page).getByRole("button", { name: "Redo", exact: true }).click();
     assert.deepEqual((await savedState(page)).doc, removed.doc);
-    await designerDialog(page).getByRole("button", { name: "Close Threat Model Designer" }).click();
     const portable = await nativeExport(page);
     assert.deepEqual(portable.doc, removed.doc);
     await importModel(portable);
@@ -977,7 +1270,7 @@ test("production designer: long authored scenario text survives node-only refine
     const before = await savedState(page);
     assert.equal(before.doc.scenarios[0].description, description);
     await sendDesign(page, "Refine only the API node title");
-    await designerDialog(page).getByText("Node refinement 1", { exact: true }).waitFor();
+    await designSummary(page, "Node refinement 1").waitFor();
     const refined = await savedState(page);
     const expected = structuredClone(before.doc);
     Object.assign(expected.nodes.find(node => node.id === "n_api"),
@@ -988,7 +1281,7 @@ test("production designer: long authored scenario text survives node-only refine
     assert.equal(requests[0].context.scenario.name, name);
     for (const [prompt, answer] of [["Repeat the same refinement", "Node refinement 2"], ["Clarify without edits", "No further change required."]]) {
       await sendDesign(page, prompt);
-      await designerDialog(page).getByText(answer, { exact: true }).waitFor();
+      await designSummary(page, answer).waitFor();
       const unchanged = await savedState(page);
       assert.deepEqual(unchanged.doc, refined.doc);
       assert.deepEqual(unchanged.past, refined.past);
@@ -1069,7 +1362,6 @@ test("production designer: requested browser-WAF-backend-Copilot order updates S
     await designerDialog(page).getByText(/already matches the model/).waitFor();
     assert.deepEqual((await savedState(page)).past, after.past);
     assert.deepEqual(await calls(), wanted);
-    await designerDialog(page).getByRole("button", { name: "Close Threat Model Designer" }).click();
     await page.getByRole("tab", { name: /^Edges\b/ }).click();
     const rows = await page.locator('tr[data-edge-row="1"]').allTextContents();
     assert.equal(rows.length, 3);
@@ -1096,8 +1388,10 @@ test("production designer: clarification, malformed output, retry and filter rem
     const before = await savedState(page);
     await openDesigner(page);
     for (const text of ["Clarify access", "Return invalid data"]) {
+      const index = requests.length;
       await sendDesign(page, text);
-      await designerDialog(page).getByRole("button", { name: "Build design", exact: true }).waitFor();
+      await until(() => requests.length > index, "design request sent");
+      await designIdle(page);
       const state = await savedState(page);
       assert.deepEqual(state.doc, before.doc);
       assert.deepEqual(state.past, before.past);
@@ -1107,19 +1401,21 @@ test("production designer: clarification, malformed output, retry and filter rem
     await page.getByRole("searchbox", { name: "Search", exact: true }).fill("no-generated-match");
     await page.getByRole("button", { name: "Apply", exact: true }).click();
     await sendDesign(page, "Retry a valid design");
-    await designerDialog(page).getByText(/Design applied to the diagram/).waitFor();
+    await designSummary(page, /Design applied to the diagram/).waitFor();
     assert.equal(requests[2].history.length, 2, "Invalid responses never enter the conversation");
     const after = await savedState(page);
     assert.deepEqual(after.doc.scenarios.find(item => item.id === "s_archive"), before.doc.scenarios.find(item => item.id === "s_archive"));
     assert.deepEqual(after.doc.nodes.slice(0, before.doc.nodes.length), before.doc.nodes);
     assert.deepEqual(after.doc.edges.slice(0, before.doc.edges.length), before.doc.edges);
-    await designerDialog(page).getByText("Active filters may hide your design.", { exact: true }).waitFor();
+    await designerDialog(page).getByText("Active filters may hide your design.").waitFor();
     await designerDialog(page).getByRole("button", { name: "Clear filters and show design" }).click();
     await until(() => page.locator(".react-flow__node-process").count().then(count => count === 5), "generated nodes visible");
-    await designerDialog(page).getByRole("button", { name: "Close Threat Model Designer" }).click();
+    await closeInspector(page);
     await page.locator('button[aria-controls="ps-command-menu-model"]').click();
     await page.getByRole("menuitem", { name: /New scenario/ }).click();
-    assert.equal(await page.getByRole("dialog", { name: "New scenario", exact: true }).getByRole("button", { name: "Design with AI" }).count(), 0,
+    const newScenario = page.getByRole("dialog", { name: "New scenario", exact: true });
+    await newScenario.waitFor();
+    assert.equal(await newScenario.getByRole("button", { name: "Design with AI" }).count(), 0,
       "Existing-document New scenario cannot silently refine another scenario");
   }, { designer: true, respond: ({ route, payload, index }) => reply(route, index === 0
     ? { answer: "Who may read the documents?", assumptions: [], design: null }
@@ -1136,7 +1432,9 @@ test("production designer: privacy flow data is immediately visible on the recei
     const before = await savedState(page);
     await openDesigner(page);
     await sendDesign(page, "Add privacy data to the flow. This is low-risk personal data in Copilot.");
-    await designerDialog(page).getByText(/Privacy data recorded on 2 receiving nodes/).waitFor();
+    await designerDialog(page).locator(".ps-wizard-summary").filter({ hasText: /Privacy data recorded on 2 receiving nodes/ }).waitFor({ state: "attached" });
+    // The selected node's Properties tab follows the applied change; return to Design with AI for Undo/Redo.
+    await openDesigner(page);
     const after = await savedState(page);
     const item = after.doc.data.find(data => data.name === "Personal Copilot input");
     assert.ok(item, "The reusable privacy item must be persisted");
@@ -1152,8 +1450,8 @@ test("production designer: privacy flow data is immediately visible on the recei
     assert.deepEqual((await savedState(page)).doc, before.doc);
     await designerDialog(page).getByRole("button", { name: "Redo", exact: true }).click();
     assert.deepEqual((await savedState(page)).doc, after.doc);
-    await designerDialog(page).getByRole("button", { name: "Close Threat Model Designer" }).click();
     await page.locator('.react-flow__node-process[data-id="n_api"]').click();
+    await page.locator(".ps-inspector-tabs").getByRole("tab", { name: "Properties", exact: true }).click();
     await page.getByRole("button", { name: "View privacy data", exact: true }).click();
     const retention = page.getByRole("combobox", { name: "Retention for Personal Copilot input", exact: true });
     await retention.waitFor();
@@ -1181,21 +1479,29 @@ test("production designer: privacy flow data is immediately visible on the recei
   }) });
 });
 
-test("production designer: reopening retains conversation and draft without persisting or sharing them", async () => {
+test("production designer: closing the inspector retains conversation and draft without persisting or sharing them", async () => {
   await run(async ({ page, requests, importModel }) => {
+    const panelTab = name => page.locator(".ps-assistant").getByRole("tab", { name, exact: true });
+    const startingPoint = () => designerDialog(page).getByRole("group", { name: "Starting point", exact: true });
     await openDesigner(page);
     await sendDesign(page, "Remember this design conversation");
-    await designerDialog(page).getByText("Who may read the documents?", { exact: true }).waitFor();
-    await designerPrompt(page).fill("Continue with authenticated readers");
+    await designSummary(page, "Who may read the documents?").waitFor();
+    await refinePrompt(page).fill("Continue with authenticated readers");
     const before = await savedState(page);
-    await designerDialog(page).getByRole("button", { name: "Close Threat Model Designer" }).click();
-    await designerDialog(page).waitFor({ state: "detached" });
+    await closeInspector(page);
+    await designerDialog(page).waitFor({ state: "hidden" });
     await openDesigner(page);
-    await designerDialog(page).getByText("Remember this design conversation", { exact: true }).waitFor();
-    assert.equal(await designerPrompt(page).inputValue(), "Continue with authenticated readers");
-    await designerPrompt(page).press("Enter");
+    await designSummary(page, "Who may read the documents?").waitFor();
+    assert.equal(await designerDialog(page).locator(".ps-assistant-message").count(), 2);
+    assert.equal(await refinePrompt(page).inputValue(), "Continue with authenticated readers");
+    await panelTab("Chat").click();
+    await designerDialog(page).waitFor({ state: "hidden" });
+    await designTab(page).click();
+    assert.equal(await refinePrompt(page).inputValue(), "Continue with authenticated readers",
+      "Switching Assistant tabs keeps the design draft");
+    await refinePrompt(page).press("Control+Enter");
     await until(() => requests.length === 2, "resumed request");
-    await designerDialog(page).getByRole("button", { name: "Build design", exact: true }).waitFor();
+    await designIdle(page);
     assert.deepEqual(requests[1].history, [
       { role: "user", text: "Remember this design conversation" },
       { role: "assistant", text: "Who may read the documents?" },
@@ -1205,76 +1511,66 @@ test("production designer: reopening retains conversation and draft without pers
     assert.deepEqual(after.past, before.past);
     assert.equal(JSON.stringify(after).includes("Remember this design conversation"), false);
 
-    await designerDialog(page).getByRole("button", { name: "Close Threat Model Designer" }).click();
     await scenario(page).selectOption("s_archive");
     await scenario(page).selectOption("s_primary");
-    await openDesigner(page);
+    await designerDialog(page).getByText("Scenario changed. A new design conversation has started.", { exact: true }).waitFor();
+    await startingPoint().waitFor();
     assert.equal(await designerDialog(page).locator(".ps-assistant-message").count(), 0,
-      "A hidden dialog must not reuse another scenario's conversation");
-    assert.equal(await designerPrompt(page).inputValue(), "");
+      "Changing scenario must not reuse another scenario's conversation");
     await sendDesign(page, "Context before replacing model");
-    await designerDialog(page).getByText("Who may read the documents?", { exact: true }).waitFor();
-    await designerPrompt(page).fill("Draft before replacing model");
-    await designerDialog(page).getByRole("button", { name: "Close Threat Model Designer" }).click();
+    await designSummary(page, "Who may read the documents?").waitFor();
+    assert.deepEqual(requests[2].history, [], "A scenario change starts a new conversation");
+    await refinePrompt(page).fill("Draft before replacing model");
     await importModel(fixture());
     await openDesigner(page);
+    await startingPoint().waitFor();
     assert.equal(await designerDialog(page).locator(".ps-assistant-message").count(), 0,
       "Open resets the local conversation even when the file reuses scenario IDs");
-    assert.equal(await designerPrompt(page).inputValue(), "");
+    assert.equal(await refinePrompt(page).count(), 0);
     await sendDesign(page, "Context before reloading");
-    await designerDialog(page).getByText("Who may read the documents?", { exact: true }).waitFor();
+    await designSummary(page, "Who may read the documents?").waitFor();
+    assert.deepEqual(requests[3].history, []);
     await page.reload();
     await openDesigner(page);
+    await startingPoint().waitFor();
     assert.equal(await designerDialog(page).locator(".ps-assistant-message").count(), 0);
   }, { designer: true, respond: ({ route }) => reply(route, { answer: "Who may read the documents?", assumptions: [], design: null }) });
 });
 
-test("production designer: pointer and keyboard movement survives reopening and stays within resized viewports", async () => {
-  await run(async ({ page }) => {
+test("production designer: the Design with AI tab is keyboard-operable and keeps its draft across tab switches and viewport changes", async () => {
+  await run(async ({ page, requests }) => {
     await openDesigner(page);
-    const dialog = designerDialog(page);
-    await designerPrompt(page).fill("Keep this draft while moving");
     const before = await savedState(page);
-    const original = await dialog.boundingBox();
-    const title = await dialog.getByRole("heading", { name: "Threat Model Designer" }).boundingBox();
-    await page.mouse.move(title.x + 12, title.y + title.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(title.x - 168, title.y - 50, { steps: 8 });
-    await page.mouse.up();
-    const moved = await dialog.boundingBox();
-    assert.ok(moved.x < original.x - 100, "Dragging the title bar moves the dialog, not the canvas");
-    assert.equal(await dialog.getByRole("button", { name: /^Move/ }).count(), 0, "No separate Move button is needed");
-    const move = dialog.getByRole("group", { name: "Threat Model Designer title bar", exact: true });
-    await move.focus();
-    await page.keyboard.press("ArrowRight");
-    await until(() => dialog.boundingBox().then(box => Math.abs(box.x - moved.x - 10) < 1), "keyboard movement");
-    const position = await dialog.boundingBox();
-    await dialog.getByRole("button", { name: "Close Threat Model Designer" }).click();
-    await openDesigner(page);
-    const reopened = await dialog.boundingBox();
-    assert.ok(Math.abs(reopened.x - position.x) < 1 && Math.abs(reopened.y - position.y) < 1);
-    assert.equal(await designerPrompt(page).inputValue(), "Keep this draft while moving");
-    for (const [width, height] of [[480, 640], [320, 400], [1366, 900]]) {
+    assert.deepEqual(await page.locator(".ps-assistant").getByRole("tab").allTextContents(), ["AI Analysis", "Design with AI", "Chat"]);
+    await page.locator(".ps-assistant").getByRole("tab", { name: "AI Analysis", exact: true }).click();
+    await designerDialog(page).waitFor({ state: "hidden" });
+    await designTab(page).focus();
+    await page.keyboard.press("Enter");
+    await designerDialog(page).waitFor();
+    assert.equal(await designTab(page).getAttribute("aria-selected"), "true");
+    await designerDialog(page).getByRole("button", { name: /^Describe your system/ }).focus();
+    await page.keyboard.press("Enter");
+    await designerPrompt(page).waitFor();
+    await designerPrompt(page).fill("Keep this draft while switching");
+    for (const [width, height] of [[480, 640], [320, 640], [1366, 900]]) {
       await page.setViewportSize({ width, height });
-      await until(async () => {
-        const box = await dialog.boundingBox();
-        const toolbar = await page.locator(".ps-command-bar").boundingBox();
-        return box.x >= 0 && box.x + box.width <= width + 1 &&
-          box.y >= toolbar.y + toolbar.height && box.y + box.height <= height - 63;
-      }, "moved designer stays in the available viewport");
-      await move.focus();
-      await page.keyboard.press("Shift+ArrowLeft");
-      await dialog.getByRole("button", { name: "Collapse", exact: true }).click();
-      await dialog.getByRole("button", { name: "Expand", exact: true }).click();
+      if (!await designerDialog(page).isVisible()) await openDesigner(page);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, `${width}px has no page overflow`);
+      assert.equal(await designerDialog(page).evaluate(element => element.scrollWidth <= element.clientWidth + 1), true,
+        `${width}px wizard has no horizontal overflow`);
+      await page.locator(".ps-assistant").getByRole("tab", { name: "Chat", exact: true }).click();
+      await designTab(page).click();
+      assert.equal(await designerPrompt(page).inputValue(), "Keep this draft while switching");
     }
+    assert.equal(requests.length, 0);
     const after = await savedState(page);
     assert.deepEqual(after.doc, before.doc);
     assert.deepEqual(after.past, before.past);
-    assert.equal(JSON.stringify(after).includes("Keep this draft while moving"), false);
+    assert.equal(JSON.stringify(after).includes("Keep this draft while switching"), false);
   }, { designer: true });
 });
 
-test("production designer: Stop, Close, scenario switching and timeout discard late responses; completion does not steal focus", async () => {
+test("production designer: Stop, closing the inspector, scenario switching and timeout discard late responses; completion does not steal focus", async () => {
   const pending = [];
   await run(async ({ page, requests }) => {
     // Settle the fixture's initial React Flow measurements before comparing
@@ -1286,7 +1582,7 @@ test("production designer: Stop, Close, scenario switching and timeout discard l
     await openDesigner(page);
     const before = await savedState(page);
     for (const action of ["stop", "close", "switch", "timeout"]) {
-      if (!await designerDialog(page).count()) await openDesigner(page);
+      if (!await designerDialog(page).isVisible()) await openDesigner(page);
       if (action === "timeout") {
         await page.evaluate(() => {
           const original = window.setTimeout;
@@ -1299,8 +1595,8 @@ test("production designer: Stop, Close, scenario switching and timeout discard l
       const index = requests.length;
       await sendDesign(page, `Cancel ${action}`);
       await until(() => pending.length > index, "pending synthetic request");
-      if (action === "stop") await designerDialog(page).getByRole("button", { name: "Stop generating" }).click();
-      if (action === "close") await designerDialog(page).getByRole("button", { name: "Close Threat Model Designer" }).click();
+      if (action === "stop") await designerDialog(page).getByRole("button", { name: "Stop", exact: true }).click();
+      if (action === "close") await closeInspector(page);
       if (action === "switch") await scenario(page).selectOption("s_archive");
       if (action === "timeout") {
         await page.evaluate(() => {
@@ -1317,6 +1613,7 @@ test("production designer: Stop, Close, scenario switching and timeout discard l
       assert.deepEqual(after.past, before.past);
       if (action === "close") {
         await openDesigner(page);
+        await designerDialog(page).getByText(/cancelled when the inspector closed/).waitFor();
         assert.equal(await designerPrompt(page).inputValue(), "Cancel close", "Closing preserves the unsent/retry prompt");
         assert.equal(await designerDialog(page).locator(".ps-assistant-message").count(), 0,
           "A late response must not enter the reopened conversation");
@@ -1332,69 +1629,80 @@ test("production designer: Stop, Close, scenario switching and timeout discard l
     const focus = page.locator('button[aria-controls="ps-command-menu-view"]');
     await focus.focus();
     await reply(pending[index].route, syntheticDesign(pending[index].payload.context));
-    await designerDialog(page).getByText(/Design applied to the diagram/).waitFor();
+    await designSummary(page, /Design applied to the diagram/).waitFor();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.equal(await focus.evaluate(element => element === document.activeElement), true, "Async completion leaves unrelated focus alone");
     assert.equal((await savedState(page)).past.length, before.past.length + 1);
   }, { designer: true, respond: async request => { pending.push(request); } });
 });
 
-test("production designer: Show all, IME and Shift+Enter never accidentally submit; conversation is bounded", async () => {
+test("production designer: Show all, IME, Enter and Shift+Enter never accidentally submit; conversation is bounded", async () => {
   await run(async ({ page, requests }) => {
     await scenario(page).selectOption("");
     await openDesigner(page);
-    assert.equal(await designerPrompt(page).isDisabled(), true);
-    await designerDialog(page).getByText(/Select a scenario instead of Show all/).waitFor();
+    await designerDialog(page).getByRole("button", { name: /^Describe your system/ }).click();
+    assert.equal(await designerDialog(page).getByText(/Select a scenario instead of Show all/).count(), 0,
+      "A new design creates its own scenario, so Show all does not block it");
+    assert.equal(await designerPrompt(page).isDisabled(), false);
     assert.equal(requests.length, 0);
     await scenario(page).selectOption("s_primary");
     await designerPrompt(page).fill("Compose");
     await designerPrompt(page).press("Shift+Enter");
     assert.equal(await designerPrompt(page).inputValue(), "Compose\n");
+    await designerPrompt(page).press("Enter");
+    assert.equal(await designerPrompt(page).inputValue(), "Compose\n\n", "Plain Enter adds a line; Ctrl/Cmd+Enter submits");
     await designerPrompt(page).dispatchEvent("keydown", { key: "Enter", code: "Enter", isComposing: true, bubbles: true });
+    await designerPrompt(page).dispatchEvent("keydown", { key: "Enter", code: "Enter", ctrlKey: true, isComposing: true, bubbles: true });
     assert.equal(requests.length, 0);
     for (let i = 0; i < 8; i++) {
       await sendDesign(page, `Clarify ${i}`);
       await until(() => requests.length === i + 1, "clarification request");
-      await designerDialog(page).getByRole("button", { name: "Build design", exact: true }).waitFor();
+      await designIdle(page);
     }
     assert.equal(requests.at(-1).history.length, 12);
     assert.equal(requests.at(-1).history[0].text, "Clarify 1");
-    await designerDialog(page).getByRole("button", { name: "Close Threat Model Designer" }).focus();
-    await page.keyboard.press("Escape");
-    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-controls") === "ps-command-menu-file");
   }, { designer: true, respond: ({ route }) => reply(route, { answer: "Who can read documents?", assumptions: [], design: null }) });
 });
 
-test("production designer: narrow and short layouts keep composer, Close, Stop and canvas zoom reachable", async () => {
+test("production designer: narrow and short layouts keep the composer, Stop, Close inspector and canvas zoom reachable", async () => {
   const pending = [];
   await run(async ({ page }) => {
     await openDesigner(page);
-    const dialog = designerDialog(page);
+    const designer = designerDialog(page);
+    const inViewport = async (locator, height) => {
+      await locator.scrollIntoViewIfNeeded();
+      const box = await locator.boundingBox();
+      assert.ok(box && box.y >= 0 && box.y + box.height <= height, "control is within the viewport");
+    };
     for (const [width, height] of [[1366, 900], [480, 640], [320, 640], [320, 400]]) {
       await page.setViewportSize({ width, height });
-      await until(async () => {
-        const toolbar = await page.locator(".ps-command-bar").boundingBox();
-        const box = await dialog.boundingBox();
-        return box.y >= toolbar.y + toolbar.height && box.y + box.height <= height;
-      }, "designer stays below the wrapped command bar before composer scrolling");
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      assert.equal(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1), true);
+      if (!await designer.isVisible()) {
+        await page.locator('button[aria-controls="ps-command-menu-file"]').click();
+        await page.getByRole("menuitem", { name: /^Design with AI/ }).click();
+      }
+      await until(() => designer.isVisible(), `Design with AI content has visible height at ${width}x${height}`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+      assert.equal(await designer.evaluate(element => element.scrollWidth <= element.clientWidth + 1), true);
       await page.locator('button[aria-controls="ps-command-menu-file"]').click();
       await page.getByRole("menuitem", { name: /^Open…/ }).waitFor();
       await page.keyboard.press("Escape");
-      assert.equal(await dialog.isVisible(), true);
+      assert.equal(await designer.isVisible(), true);
+      const start = designer.getByRole("group", { name: "Starting point", exact: true });
+      if (await start.isVisible()) await start.getByRole("button", { name: /^Describe your system/ }).click();
       await designerPrompt(page).fill("Layout cancellation only");
-      await dialog.getByRole("button", { name: "Build design", exact: true }).click();
-      await dialog.getByRole("button", { name: "Stop generating", exact: true }).click();
-      await dialog.getByRole("button", { name: "Collapse", exact: true }).click();
+      const build = designer.getByRole("button", { name: "Build design", exact: true });
+      await inViewport(build, height);
+      await build.click();
+      const stop = designer.getByRole("button", { name: "Stop", exact: true });
+      await inViewport(stop, height);
+      await stop.click();
       await page.getByRole("button", { name: "Zoom out", exact: true }).click();
-      await dialog.getByRole("button", { name: "Expand", exact: true }).click();
-      await dialog.getByRole("button", { name: "Close Threat Model Designer" }).focus();
-      const box = await dialog.getByRole("button", { name: "Close Threat Model Designer" }).boundingBox();
-      assert.ok(box.y >= 0 && box.y + box.height <= height);
-      await dialog.getByRole("button", { name: "Close Threat Model Designer" }).click();
+      const close = page.getByRole("button", { name: "Close inspector", exact: true });
+      await inViewport(close, height);
+      await close.click();
       await openDesigner(page);
     }
-    await dialog.getByRole("button", { name: "Close Threat Model Designer" }).click();
+    await closeInspector(page);
     for (const request of pending) await reply(request.route, syntheticDesign(request.payload.context));
   }, { designer: true, respond: async request => { pending.push(request); } });
 });
@@ -1410,6 +1718,7 @@ test("production designer: a semantic document change rejects the pending respon
     const changed = await savedState(page);
     assert.equal(changed.doc.nodes.find(node => node.id === "n_client").title, "Owner changed the client while waiting");
     await reply(pending.route, syntheticDesign(pending.payload.context));
+    await openDesigner(page);
     await designerDialog(page).getByRole("alert").filter({ hasText: /changed while AI was working/ }).waitFor();
     const after = await savedState(page);
     assert.deepEqual(after.doc, changed.doc);
@@ -1433,21 +1742,23 @@ test("production designer: replacing a model cancels pending work even when scen
     const after = await savedState(page);
     assert.deepEqual(after.doc, changed.doc);
     assert.deepEqual(after.past, changed.past);
-    assert.equal(await designerPrompt(page).inputValue(), "");
+    await openDesigner(page);
+    await designerDialog(page).getByRole("group", { name: "Starting point", exact: true }).waitFor();
+    assert.equal(await designerPrompt(page).count(), 0, "The replaced model starts a fresh design");
     assert.equal(await designerDialog(page).locator(".ps-assistant-message").count(), 0);
-    assert.equal(await designerDialog(page).getByRole("button", { name: "Stop generating" }).count(), 0);
+    assert.equal(await designerDialog(page).getByRole("button", { name: "Stop", exact: true }).count(), 0);
   }, { designer: true, respond: async request => { pending = request; } });
 });
 
 test("production designer: default-off standalone keeps manual first-scenario onboarding usable with zero AI requests", async () => {
   await run(async ({ page, requests }) => {
     await openDesigner(page, true);
+    await designerDialog(page).getByRole("button", { name: /^Describe your system/ }).click();
     assert.equal(await designerPrompt(page).isDisabled(), true);
     assert.equal(await designerDialog(page).getByRole("button", { name: "Build design", exact: true }).isDisabled(), true);
-    await designerDialog(page).getByRole("button", { name: "Close Threat Model Designer" }).focus();
-    await page.keyboard.press("Escape");
-    await page.waitForFunction(() => document.activeElement?.id === "ps-scenario-design");
+    await closeInspector(page);
     const first = page.getByRole("dialog", { name: "Create your first scenario", exact: true });
+    await first.waitFor();
     await first.getByRole("textbox", { name: "Title", exact: true }).fill("Manual design");
     await first.getByRole("button", { name: "Create", exact: true }).click();
     assert.equal((await savedState(page)).doc.scenarios[0].name, "Manual design");

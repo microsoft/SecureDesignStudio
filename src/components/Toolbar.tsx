@@ -30,7 +30,6 @@ import { SECURE_DESIGN_STUDIO_DOCUMENT_FORMAT } from "../documentFormat";
 import { DataModal } from "./DataModal";
 import { WorkItemsModal } from "./WorkItemsModal";
 import { NewScenarioDialog } from "./NewScenarioDialog";
-import { ThreatModelDesignerDialog } from "./ThreatModelDesignerDialog";
 import { PrivacyManagerImportDialog } from "./PrivacyManagerImportDialog";
 import { VsdxExportNoticeDialog } from "./VsdxExportNoticeDialog";
 import { ImportEndpointsDialog } from "./ImportEndpointsDialog";
@@ -207,6 +206,9 @@ export function Toolbar() {
     setDocumentFileName,
     endReviewNavigation,
     setFindingDetail,
+    requestDesign,
+    designSessionOpen,
+    setDesignSessionOpen,
   } = useUiShell();
   const selectScenario = (id: string | null) => {
     endReviewNavigation();
@@ -244,8 +246,6 @@ export function Toolbar() {
   const reviewTriggerRef = useRef<HTMLButtonElement | null>(null);
   const viewTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [dataModalOpen, setDataModalOpen] = useState(false);
-  const [designerOpen, setDesignerOpen] = useState(false);
-  const designerReturnRef = useRef<string>("ps-command-menu-file");
   const [nodeTypeCatalogOpen, setNodeTypeCatalogOpen] = useState(false);
   const [authenticationLibraryOpen, setAuthenticationLibraryOpen] = useState<"library" | "storage" | null>(null);
   const [classificationLibraryOpen, setClassificationLibraryOpen] = useState(false);
@@ -1257,6 +1257,7 @@ export function Toolbar() {
       lines.push(
         "",
         "Supported native DFD roles and per-tab node scope are mapped. Service types remain blank; assign them in Properties.",
+        ...(result.diagnostics.length ? ["", "Notes to review (none of these block the import):"] : []),
         ...result.diagnostics.map(message => `- ${message}`),
         "",
         "Keep the original TM7 and save a .tma copy of the current diagram. Unsupported content is not retained.",
@@ -1736,9 +1737,10 @@ export function Toolbar() {
         break;
       case "file.design":
         restoreFocus = false;
-        designerReturnRef.current = returnControlsId ?? "ps-command-menu-file";
         setNewScenarioOpen(false);
-        setDesignerOpen(true);
+        setDesignSessionOpen(true);
+        requestDesign();
+        showInspectorTab("assistant");
         break;
       case "model.annotation": {
         restoreFocus = false;
@@ -3319,15 +3321,7 @@ export function Toolbar() {
     {workItemsModalOpen && (
       <WorkItemsModal onClose={() => setWorkItemsModalOpen(false)} />
     )}
-    <ThreatModelDesignerDialog key={documentSessionId} open={designerOpen} onClose={() => {
-      setDesignerOpen(false);
-      if (doc.scenarios.length === 0) {
-        window.setTimeout(() => document.getElementById("ps-scenario-design")?.focus(), 0);
-      } else {
-        restoreCommandFocus(designerReturnRef.current);
-      }
-    }} />
-    {!designerOpen && !authenticationLibraryOpen && !classificationLibraryOpen && !customLibrariesOpen && (newScenarioOpen || doc.scenarios.length === 0) && (
+    {!designSessionOpen && !authenticationLibraryOpen && !classificationLibraryOpen && !customLibrariesOpen && (newScenarioOpen || doc.scenarios.length === 0) && (
       <NewScenarioDialog
         onDesign={doc.scenarios.length === 0 ? () => executeCommand("file.design") : undefined}
         defaultName={`Scenario ${doc.scenarios.length + 1}`}

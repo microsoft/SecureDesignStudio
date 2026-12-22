@@ -205,7 +205,7 @@ How the AI features use it:
   endpoint-only node's interior scope. Legacy multiple-method arrays bind each
   method to the flow; unresolved IDs remain evidence. The card body appears only
   here, not in the separate `authenticationDefinitions` summary.
-- **Threat Model Designer** always supplies cards for methods on included
+- **Design with AI** always supplies cards for methods on included
   existing flows and checks that required context before any call. When the
   complete request with every selectable method's card fits within the limits
   and the single-call context heuristic, one design call carries all those

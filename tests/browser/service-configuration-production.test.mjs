@@ -117,8 +117,15 @@ for (const delivery of ["hosted", "standalone"]) {
       await page.getByRole("tab", { name: "AI Assistant", exact: true }).click();
       const analyze = page.getByRole("button", { name: "Analyze model", exact: true });
       assert.equal(await analyze.isEnabled(), mocked || (mode === "selected" && delivery === "hosted"));
+      const notice = page.locator(".ps-assistant .ps-service-notice");
+      if (await analyze.isEnabled()) {
+        assert.match(text, /send the included model context/);
+        assert.equal(await notice.count(), 0);
+      } else {
+        assert.equal(await notice.isVisible(), true);
+        assert.equal(await notice.getAttribute("role"), configurationError ? "alert" : "status");
+      }
       if (mocked) {
-        assert.match(await page.locator(".ps-service-notice").innerText(), /send the included model context/);
         await analyze.click();
         await analyze.waitFor();
         assert.equal(await analyze.isEnabled(), true);

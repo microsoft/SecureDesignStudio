@@ -20,6 +20,7 @@ const capabilities = {
     { id: "codex", label: "Codex", available: true, message: "Synthetic ChatGPT subscription ready." },
     { id: "openai-compatible", label: "OpenAI-compatible / self-hosted", available: true,
       message: "Synthetic explicitly configured Responses API endpoint." },
+    { id: "githubcopilot", label: "GitHub Copilot", available: false, message: "Synthetic Copilot sign-in unavailable." },
   ],
 };
 
@@ -38,6 +39,7 @@ test("AI providers: shared selection, readiness, request routing, persistence an
   const faults = [], posts = [];
   let readinessError = false;
   let designResponse = { answer: "Synthetic clarification.", assumptions: [], design: null };
+  let designFailure = null;
   let reviewFindings = [];
   let hold;
   try {
@@ -59,6 +61,9 @@ test("AI providers: shared selection, readiness, request routing, persistence an
         const payload = request.postDataJSON();
         posts.push(payload);
         if (hold) await hold;
+        if (designFailure && payload.mode === "design") return route.fulfill({
+          status: 502, contentType: "application/json", body: JSON.stringify({ error: designFailure }),
+        });
         return route.fulfill({ status: 200, contentType: "application/json",
           body: JSON.stringify(payload.mode === "design-plan"
             ? { nodeTypeIds: payload.context.nodeTypeIndex.slice(0, 1).map(type => type.id), protocolIds: [],
@@ -88,12 +93,10 @@ test("AI providers: shared selection, readiness, request routing, persistence an
     const selection = analysis.getByLabel("AI provider", { exact: true });
     await until(async () => await selection.inputValue() === "claude", "launcher default applied");
     assert.equal(await selection.locator('option[value="azure"]').isDisabled(), true);
-    const otherSetup = analysis.locator(".ps-ai-provider details");
-    assert.equal(await otherSetup.getAttribute("open"), null);
+    assert.equal(await analysis.getByText("Other provider setup").count(), 0);
+    assert.equal(await analysis.locator(".ps-service-notice").count(), 0);
+    assert.doesNotMatch(await analysis.innerText(), /Configure an Azure deployment|Prompts and included model context/);
     assert.match(await analysis.locator(".ps-ai-provider [role=status]").innerText(), /Claude Code: Synthetic Claude/);
-    await otherSetup.getByText("Other provider setup", { exact: true }).click();
-    assert.match(await otherSetup.innerText(), /Configure an Azure deployment/);
-    await otherSetup.getByText("Other provider setup", { exact: true }).click();
     await selection.selectOption("codex");
     assert.match(await analysis.locator(".ps-ai-provider [role=status]").innerText(), /Codex: Synthetic ChatGPT/);
     assert.doesNotMatch(await analysis.locator(".ps-ai-provider [role=status]").innerText(), /Azure|Foundry/);
@@ -101,6 +104,8 @@ test("AI providers: shared selection, readiness, request routing, persistence an
     await page.getByRole("button", { name: "About", exact: true }).click();
     const about = page.getByRole("dialog", { name: "About SecureDesignStudio", exact: true });
     assert.match(await about.innerText(), /Selected AI provider: OpenAI-compatible \/ self-hosted.*Responses API/);
+    assert.match(await about.innerText(), /Prompts and included model context go to the selected provider/);
+    assert.ok((await about.innerText()).includes(endpoint));
     await about.getByRole("button", { name: "Close", exact: true }).click();
     await analysis.getByRole("button", { name: "Analyze model", exact: true }).click();
     await until(() => posts.length === 1, "review sent");
@@ -112,14 +117,25 @@ test("AI providers: shared selection, readiness, request routing, persistence an
     await analysis.getByText("Synthetic review.", { exact: true }).waitFor();
     assert.equal(posts[1].provider, "openai-compatible");
     assert.equal(posts[1].mode, "chat");
-    await page.getByRole("button", { name: "File", exact: true }).click();
-    await page.getByRole("menuitem", { name: /^Design with AI/ }).click();
-    const designer = page.getByRole("dialog", { name: "Threat Model Designer", exact: true });
-    const designerSelection = designer.getByLabel("AI provider", { exact: true });
-    assert.equal(await designerSelection.inputValue(), "openai-compatible");
-    await designerSelection.selectOption("claude");
-    assert.equal(await selection.inputValue(), "claude");
-    await designer.getByLabel("What would you like to design or change?").fill("Synthetic clarification only");
+    const designer = analysis.locator(".ps-assistant-design");
+    const designSummary = text => designer.locator(".ps-wizard-summary").filter({ hasText: text });
+    const openDesign = async () => {
+      await page.getByRole("button", { name: "File", exact: true }).click();
+      await page.getByRole("menuitem", { name: /^Design with AI/ }).click();
+      await designer.waitFor();
+    };
+    const describe = async text => {
+      await designer.getByRole("button", { name: /^Describe your system/ }).click();
+      const choice = designer.getByRole("group", { name: "Build into", exact: true });
+      if (await choice.isVisible()) await choice.getByRole("radio", { name: /^Add to/ }).check();
+      await designer.getByLabel("What would you like to design or change?").fill(text);
+    };
+    await openDesign();
+    assert.equal(await analysis.getByRole("tab", { name: "Design with AI", exact: true }).getAttribute("aria-selected"), "true");
+    assert.equal(await analysis.getByText("Other provider setup").count(), 0);
+    assert.equal(await selection.inputValue(), "openai-compatible");
+    await selection.selectOption("claude");
+    await describe("Synthetic clarification only");
     let release;
     hold = new Promise(resolve => { release = resolve; });
     await designer.getByRole("button", { name: "Build design", exact: true }).click();
@@ -127,36 +143,34 @@ test("AI providers: shared selection, readiness, request routing, persistence an
     assert.equal(posts[2].provider, "claude");
     assert.equal(posts[2].mode, "design-plan");
     assert.equal(posts[2].context.aiDesignGuidance, undefined);
-    assert.equal(await designerSelection.isDisabled(), true);
     assert.equal(await selection.isDisabled(), true);
     release();
     hold = null;
     await until(async () => {
       assert.deepEqual(await designer.getByRole("alert").allTextContents(), [], "Synthetic design must not report an error");
-      return designer.getByText("Synthetic clarification.", { exact: true }).isVisible();
+      return designSummary("Synthetic clarification.").isVisible();
     }, "synthetic design clarification", 10_000);
     assert.equal(posts.length, 4);
     assert.equal(posts[3].provider, "claude");
     assert.equal(posts[3].mode, "design");
     assert.ok(posts[3].context.catalogScope);
-    await designerSelection.selectOption("codex");
-    assert.equal(await designer.getByText("Synthetic clarification.", { exact: true }).count(), 0);
-    await designer.getByLabel("What would you like to design or change?").fill("Synthetic stopped request");
+    await selection.selectOption("codex");
+    assert.equal(await designSummary("Synthetic clarification.").count(), 0);
+    await describe("Synthetic stopped request");
     hold = new Promise(resolve => { release = resolve; });
     await designer.getByRole("button", { name: "Build design", exact: true }).click();
     await until(() => posts.length === 5, "cancelled design plan sent");
     assert.equal(posts[4].provider, "codex");
     assert.equal(posts[4].mode, "design-plan");
-    await designer.getByRole("button", { name: "Stop generating", exact: true }).click();
-    await until(async () => await designerSelection.isEnabled(), "stop releases provider lock");
-    await designerSelection.selectOption("claude");
+    await designer.getByRole("button", { name: "Stop", exact: true }).click();
+    await until(async () => await selection.isEnabled(), "stop releases provider lock");
+    await selection.selectOption("claude");
     release();
     hold = null;
     await page.waitForTimeout(100);
     assert.equal(posts.length, 5, "A cancelled plan must not start a design request");
-    assert.equal(await designer.getByText("Synthetic clarification.", { exact: true }).count(), 0);
-    await designerSelection.selectOption("codex");
-    await designer.getByRole("button", { name: "Close Threat Model Designer", exact: true }).click();
+    assert.equal(await designSummary("Synthetic clarification.").count(), 0);
+    await selection.selectOption("codex");
     await page.reload();
     await page.getByRole("button", { name: "Review", exact: true }).click();
     await page.getByRole("menuitem", { name: "AI Assistant", exact: true }).click();
@@ -169,8 +183,64 @@ test("AI providers: shared selection, readiness, request routing, persistence an
     await analysis.getByRole("alert").filter({ hasText: "readiness check failed" }).waitFor();
     assert.equal(await analysis.getByRole("button", { name: "Analyze model", exact: true }).isDisabled(), true);
     readinessError = false;
+    const copilot = capabilities.providers.find(item => item.id === "githubcopilot");
+    Object.assign(copilot, { available: true, message: "Synthetic GitHub Copilot ready.",
+      models: [{ id: "example-1", name: "Example One" }, { id: "example-2", name: "Example Two" }] });
     await analysis.getByRole("button", { name: "Refresh providers", exact: true }).click();
     await until(async () => await selection.isEnabled(), "readiness refresh recovered");
+    const model = analysis.getByLabel("Model", { exact: true });
+    const analyze = analysis.getByRole("button", { name: "Analyze model", exact: true });
+    assert.equal(await model.count(), 0);
+    await selection.selectOption("githubcopilot");
+    assert.equal(await model.inputValue(), "");
+    assert.deepEqual(await model.locator("option").allTextContents(), ["GitHub Copilot default", "Example One", "Example Two"]);
+    await model.selectOption("example-2");
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await analysis.getByRole("tab", { name: "Design with AI", exact: true }).click();
+    assert.equal(await model.inputValue(), "example-2");
+    const setupLayout = () => analysis.locator(".ps-assistant-setup").evaluate(setup => {
+      const provider = setup.querySelector(".ps-ai-provider").getBoundingClientRect();
+      const model = setup.querySelector(".ps-assistant-model").getBoundingClientRect();
+      return { sideBySide: provider.right <= model.left, height: setup.getBoundingClientRect().height,
+        fits: setup.scrollWidth <= setup.clientWidth };
+    });
+    const wideSetup = await setupLayout();
+    assert.ok(wideSetup.sideBySide && wideSetup.fits && wideSetup.height < 110,
+      `Keep the shared controls compact at the walkthrough viewport: ${JSON.stringify(wideSetup)}`);
+    await page.setViewportSize({ width: 320, height: 640 });
+    const narrowSetup = await setupLayout();
+    assert.ok(!narrowSetup.sideBySide && narrowSetup.fits,
+      `Stack the shared controls without horizontal overflow on narrow screens: ${JSON.stringify(narrowSetup)}`);
+    await page.setViewportSize({ width: 1366, height: 900 });
+    await analysis.getByRole("tab", { name: "AI Analysis", exact: true }).click();
+    assert.equal(posts.length, 5, "Changing the model must not start a review");
+    hold = new Promise(resolve => { release = resolve; });
+    await analyze.click();
+    await until(() => posts.length === 6, "Copilot analysis sent");
+    assert.equal(posts.at(-1).modelId, "example-2");
+    assert.equal(await model.isDisabled(), true);
+    release();
+    hold = null;
+    await until(() => model.isEnabled(), "analysis releases model selection");
+    await analysis.getByRole("tab", { name: "Chat", exact: true }).click();
+    assert.equal(await model.inputValue(), "example-2", "The model choice is shared by every tab");
+    await analysis.getByLabel("Ask about this model", { exact: true }).fill("Synthetic Copilot chat");
+    await analysis.getByRole("button", { name: "Send question", exact: true }).click();
+    await analysis.getByText("Synthetic review.", { exact: true }).waitFor();
+    assert.equal(posts.at(-1).mode, "chat");
+    assert.equal(posts.at(-1).modelId, "example-2");
+    await analysis.getByRole("tab", { name: "AI Analysis", exact: true }).click();
+    copilot.models.pop();
+    await analysis.getByRole("button", { name: "Refresh providers", exact: true }).click();
+    await analysis.getByText("Refresh providers or choose another model to continue.", { exact: true }).waitFor();
+    assert.equal(await analyze.isDisabled(), true);
+    assert.equal(await model.inputValue(), "example-2");
+    await model.selectOption("");
+    await analyze.click();
+    await until(() => posts.length === 8, "Copilot default analysis sent");
+    assert.equal(posts.at(-1).modelId, undefined);
+    await selection.selectOption("codex");
+    assert.equal(await model.count(), 0);
     await page.evaluate(() => localStorage.setItem("secure-design-studio:ai-provider:v1", '{"provider":"invalid"}'));
     await page.reload();
     await page.getByRole("button", { name: "Review", exact: true }).click();
@@ -186,12 +256,11 @@ test("AI providers: shared selection, readiness, request routing, persistence an
       },
     };
     const beforePartial = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).doc, autosaveKey);
-    await page.getByRole("button", { name: "File", exact: true }).click();
-    await page.getByRole("menuitem", { name: /^Design with AI/ }).click();
-    await designer.getByLabel("What would you like to design or change?").fill("Add a gateway but leave its unknown decisions for me");
+    await openDesign();
+    await describe("Add a gateway but leave its unknown decisions for me");
     await designer.getByRole("button", { name: "Build design", exact: true }).click();
-    await designer.getByRole("status").filter({ hasText: "Partial design added for human review." }).waitFor();
-    assert.equal(await designer.getByText(designResponse.answer, { exact: true }).count(), 0);
+    await designSummary("Partial design added for human review.").waitFor();
+    assert.equal(await designer.getByText(designResponse.answer).count(), 0);
     await page.locator(".ps-text-annotation-content").filter({ hasText: "Human interaction required" }).waitFor();
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     const partial = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).doc, autosaveKey);
@@ -208,21 +277,20 @@ test("AI providers: shared selection, readiness, request routing, persistence an
     await page.reload();
     await page.locator(".ps-text-annotation-content").filter({ hasText: "Human interaction required" }).waitFor();
     designResponse.design.nodes = [];
-    await page.getByRole("button", { name: "File", exact: true }).click();
-    await page.getByRole("menuitem", { name: /^Design with AI/ }).click();
-    await designer.getByLabel("What would you like to design or change?").fill("Record the remaining decision without adding components");
+    await openDesign();
+    await describe("Record the remaining decision without adding components");
     await designer.getByRole("button", { name: "Build design", exact: true }).click();
-    await designer.getByRole("status").filter({ hasText: "Partial design added for human review." }).waitFor();
+    await designSummary("Partial design added for human review.").waitFor();
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     const pending = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).doc, autosaveKey);
-    await designer.getByLabel("What would you like to design or change?").fill("Record the same remaining decision");
-    await designer.getByRole("button", { name: "Build design", exact: true }).click();
-    await designer.getByRole("status").filter({ hasText: "The design still requires human interaction." }).waitFor();
+    await designer.getByLabel("Refine the design").fill("Record the same remaining decision");
+    await designer.getByRole("button", { name: "Apply refinement", exact: true }).click();
+    await designSummary("The design still requires human interaction.").waitFor();
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).doc, autosaveKey), pending);
     await page.setViewportSize({ width: 320, height: 640 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
-    await designer.getByRole("button", { name: "Close Threat Model Designer", exact: true }).click();
+    await page.setViewportSize({ width: 1366, height: 900 });
     await page.getByRole("button", { name: "Review", exact: true }).click();
     await page.getByRole("menuitem", { name: "AI Assistant", exact: true }).click();
     capabilities.providers[0] = { id: "azure", label: "Azure OpenAI / Foundry", available: true,
@@ -290,18 +358,36 @@ test("AI providers: shared selection, readiness, request routing, persistence an
     await page.getByRole("button", { name: "Back to Findings", exact: true }).waitFor();
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     const navigationDoc = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).doc, autosaveKey);
-    await page.getByRole("button", { name: "File", exact: true }).click();
-    await page.getByRole("menuitem", { name: /^Design with AI/ }).click();
-    await designerSelection.selectOption("codex");
+    await openDesign();
     await until(() => page.locator(".ps-review-return").count().then(count => count === 0),
-      "Provider change invalidates the hidden Findings origin");
-    await designer.getByRole("button", { name: "Close Threat Model Designer", exact: true }).click();
-    await page.getByRole("status").filter({ hasText: "previous return context is no longer available" }).waitFor();
+      "Opening Design with AI leaves the Findings return journey");
+    await selection.selectOption("codex");
+    await analysis.getByRole("tab", { name: "AI Analysis", exact: true }).click();
     assert.equal(await review.locator(".ps-finding-card[data-finding-source='ai']").count(), 5,
       "Provider selection clears transient navigation/conversation, not saved findings");
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).doc, autosaveKey), navigationDoc,
       "Provider invalidation and navigation leave the model unchanged");
+    designFailure = "The model route could not return the required structured output. Choose a different GitHub Copilot model from Model above the AI Assistant tabs, then retry.";
+    copilot.models.push({ id: "gpt-6.2-sol", name: "GPT-6.2 Sol" });
+    await analysis.getByRole("button", { name: "Refresh providers", exact: true }).click();
+    await until(async () => await selection.isEnabled(), "verified design model available");
+    await selection.selectOption("githubcopilot");
+    await model.selectOption("example-1");
+    await openDesign();
+    await describe("Add a gateway after a model failure");
+    await designer.getByRole("button", { name: "Build design", exact: true }).click();
+    const retry = designer.getByRole("button", { name: "Retry with GPT-6.2 Sol", exact: true });
+    await retry.waitFor();
+    assert.match(await designer.getByRole("alert").innerText(), /could not return the required structured output/);
+    assert.equal(posts.at(-1).modelId, "example-1");
+    designFailure = null;
+    await retry.click();
+    await designSummary(/Partial design added for human review|still requires human interaction/).waitFor();
+    assert.equal(await model.inputValue(), "gpt-6.2-sol", "Retrying switches the shared model picker");
+    assert.equal(posts.at(-1).mode, "design");
+    assert.equal(posts.at(-1).modelId, "gpt-6.2-sol");
+    assert.equal(await designer.getByRole("button", { name: /^Retry with/ }).count(), 0);
     assert.deepEqual(faults, []);
   } finally {
     if (context) await context.close();

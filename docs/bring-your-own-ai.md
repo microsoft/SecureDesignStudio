@@ -13,9 +13,11 @@ or [AI review](user-guide.md#optional-review-the-same-sample-with-ai) when ready
 The AI Design Assistant is **bring-your-own-AI**. No model service ships with
 SecureDesignStudio, none is shared with you, and the app has no default AI
 service account. The optional AI launcher offers Azure
-OpenAI/Foundry, Claude Code, Codex, and an explicit OpenAI-compatible endpoint.
+OpenAI/Foundry, Claude Code, Codex, GitHub Copilot, and an explicit
+OpenAI-compatible endpoint.
 Azure requires your authorized deployment;
 Claude and Codex use their official CLI with your eligible subscription.
+GitHub Copilot uses the official Copilot SDK with GitHub authentication.
 
 Use **Node.js 24 LTS** for local development. The Azure API's Identity SDK
 requires Node 22 or later; `staticwebapp.config.json` selects the supported
@@ -32,6 +34,7 @@ From the repository folder on Windows, macOS, or Linux:
 npm run start:ai -- --provider azure
 npm run start:ai -- --provider claude
 npm run start:ai -- --provider codex
+npm run start:ai -- --provider githubcopilot
 ```
 
 Choose **one** command after completing that provider's setup. In Windows
@@ -40,7 +43,7 @@ PowerShell, use `npm.cmd` if the `npm.ps1` wrapper is blocked. On macOS/Linux,
 script name. Omit `--provider` for an interactive menu; supply it in
 non-interactive sessions.
 
-Use `npm run start:ai -- --help` for all options. For Claude/Codex readiness
+Use `npm run start:ai -- --help` for all options. For Claude/Codex/GitHub Copilot readiness
 without starting servers or making an inference request:
 
 ```sh
@@ -61,20 +64,95 @@ model content locally, so read the diagnostic data-handling guidance below.
 .\Start-SecureDesignStudio-WithAI.ps1 -Provider Azure
 .\Start-SecureDesignStudio-WithAI.ps1 -Provider Claude
 .\Start-SecureDesignStudio-WithAI.ps1 -Provider Codex
+.\Start-SecureDesignStudio-WithAI.ps1 -Provider GitHubCopilot
 .\Start-SecureDesignStudio-WithAI.ps1 -Provider OpenAICompatible
 ```
 
 Non-interactive PowerShell launchers must supply `-Provider`. Every option needs Node.js.
-Claude, Codex and OpenAI-compatible endpoints use a local Vite bridge and do not require Azure Functions Core
+Claude, Codex, GitHub Copilot and OpenAI-compatible endpoints use a local Vite bridge and do not require Azure Functions Core
 Tools, the API package, or Azure credentials. Only Azure needs Functions Core
 Tools, Azure CLI, endpoint/deployment configuration, and Entra access. The Azure
-setup guide below is not a prerequisite for Claude or Codex.
-In Claude/Codex mode, the in-app provider selector switches between those two
-subscription CLIs; restart with `-Provider Azure` to use an Azure deployment.
+setup guide below is not a prerequisite for the subscription providers.
+In local AI mode, the in-app provider selector switches between available
+subscription providers; restart with `-Provider Azure` to use an Azure deployment.
 OpenAI-compatible endpoints remain unavailable unless explicitly chosen at startup.
 The status below the selector names only the selected provider. Unavailable
-alternatives are described under the collapsed **Other provider setup**
-disclosure; these notices do not change request routing.
+alternatives are disabled; use the setup instructions on this page to make
+them available. These notices do not change request routing.
+
+### GitHub Copilot
+
+Use an account with GitHub Copilot access. Sign in with `gh auth login`, then
+choose **5. GitHub Copilot** in either launcher's menu, or pass
+`--provider githubcopilot` / `-Provider GitHubCopilot`. An explicit supported
+token can instead be supplied securely through the server process's
+`SDS_GITHUB_TOKEN` environment variable. Classic `ghp_` personal access tokens
+are rejected. Never put tokens in command arguments, browser/Vite variables,
+settings files, diagrams or source control.
+
+The normal Copilot launcher restores root dependencies before checking the
+official `@github/copilot-sdk`; no separate Copilot CLI installation or Azure
+Functions host is needed. Diagnostic-only mode skips installation. Readiness
+checks authentication without an inference request. The in-app provider refresh
+also discovers account models; access, structured-output support and quota
+are checked when requested.
+
+In the **AI Assistant**, choose **GitHub Copilot** as the **AI provider** above
+the tabs. The adjacent **Model** picker applies to **AI Analysis**, **Design
+with AI** and **Chat**. **Refresh providers** reloads available models without
+sending your diagram. Model selection is not saved in the diagram. If a
+selection becomes unavailable or cannot return structured output, choose a
+different model or explicitly return to **GitHub Copilot default**; SDS does
+not silently change models. A failed design build keeps its draft without
+applying model changes.
+
+The SDK runs in an isolated temporary workspace/home with repository
+instructions, tools, MCP servers, skills and custom agents disabled. Only
+the submitted context is sent. Startup diagnostics do not prove inference
+availability. Use `--debug-ai` or `-DebugAI` for sanitized failure-stage
+diagnostics; content logging is a separate, sensitive opt-in.
+
+### Direct npm startup (macOS, Linux or Windows)
+
+For an installed, signed-in Claude Code or Codex CLI, select the initial
+provider in your terminal and start the Vite bridge:
+
+```sh
+export SDS_AI_PROVIDER=claude
+npm run dev:ai:local
+```
+
+Use `codex` instead of `claude` for Codex. Windows PowerShell equivalent:
+
+```powershell
+$env:SDS_AI_PROVIDER = 'claude'
+npm run dev:ai:local
+```
+
+For direct Copilot startup, supply `SDS_GITHUB_TOKEN` securely in the server
+environment and set `SDS_AI_PROVIDER=githubcopilot`. The launchers can retrieve
+GitHub CLI credentials for you; direct npm startup deliberately does not.
+
+For Azure on macOS/Linux, install Azure CLI and Functions Core Tools, restore
+API dependencies with `npm --prefix api ci` for a fresh checkout, then:
+
+```sh
+export SDS_AI_PROVIDER=azure
+export AZURE_OPENAI_ENDPOINT='https://<your-resource>.openai.azure.com'
+export MODEL_DEPLOYMENT_NAME='<your-model-deployment-name>'
+az login
+npm run dev:ai
+```
+
+Use the official [Azure CLI installation guide](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli)
+and [Azure Functions Core Tools setup](https://learn.microsoft.com/en-us/azure/azure-functions/functions-run-local)
+for your operating system. These tools are Azure-only prerequisites; do not
+install them for the manual walkthrough or Claude/Codex startup.
+
+Use PowerShell `$env:NAME = 'value'` assignments on Windows. The direct commands
+skip launcher prerequisite checks, not provider safety/availability validation.
+They bind the same strict localhost port 5173 and leave collaboration disabled.
+The ordinary `npm run dev` workflow does not use this AI opt-in.
 
 ### OpenAI-compatible / self-hosted Responses API
 
@@ -100,8 +178,8 @@ $env:SDS_AI_MODEL = '<your-model-id>'
 For direct npm startup, set `SDS_AI_PROVIDER=openai-compatible` together with
 `SDS_AI_BASE_URL`, `SDS_AI_MODEL` and optional `SDS_AI_API_KEY`, then run
 `npm run dev:ai:local`. On macOS/Linux use `export NAME=value`. The
-cross-platform `start:ai` launcher does not accept this provider; use this
-direct npm workflow or the Windows PowerShell command above. No CLI login,
+cross-platform `start:ai` launcher also accepts `--provider openai-compatible`.
+No CLI login,
 Azure identity or Functions host is needed. `npm run dev:ai` / `setup:ai`
 reject this provider before writing settings. The key is never returned in
 capabilities, embedded in a frontend build, or passed to other providers.
@@ -299,10 +377,10 @@ a completed, validated answer after such a notification, but still requires a
 completed answer item and turn, rejects fatal events, and discards every tool
 attempt. Diagnostics do not relax these restrictions.
 
-Both **Design Assistant** and **Threat Model Designer** share an **AI provider**
-selector. Unavailable providers display setup guidance; **Refresh providers**
+The **AI Analysis**, **Design with AI** and **Chat** tabs of the AI Assistant
+share one **AI provider** selector above the tabs. Unavailable providers are marked and disabled; **Refresh providers**
 rechecks installation/sign-in without making an inference request. The selector
-is locked while either surface has a pending request. Switching resets the
+is locked while any tab has a pending request. Switching resets the
 conversation; it does not alter the diagram, findings already accepted as
 issues/work items, or model history. Provider preferences are local to the
 browser, never saved into `.tma`, exported HTML, or collaboration.
@@ -514,6 +592,40 @@ reports how many component types were used. Claude and Codex use the same
 two-phase flow.
 With `-DebugAI`, each call logs its own sizing line (`mode` is `design-plan` or
 `design`).
+
+### Document, hand-off and change-review requests
+
+These AI workflows use the same endpoint and selected provider:
+
+- **Draft Mermaid diagram with AI** (`mode` `diagram-draft`) sends the prompt
+  and the loaded text of up to 40 documents in one request, without splitting
+  or truncating it. For Word and PowerPoint, the browser extracts text before
+  sending; the Office files and their images are not uploaded. Each document
+  can be up to 10 MB (10,000,000 bytes), including the unpacked Office XML.
+  This mode alone has a 12 MB total request limit, including JSON overhead.
+  The host and AI provider may impose smaller body, context-window, or quota
+  limits. If they reject the request, use smaller inputs or a deployment
+  that supports the full request. The Azure output reservation is 6,000 tokens.
+- **Build model from diagram** sends a normal design request, plus the diagram
+  text (up to 60,000 characters) as `SOURCE_DIAGRAM`.
+- **Generate security requirements** (`mode` `handoff`) sends the scenario
+  review context, plus the titles and descriptions of the scenario's active
+  Issues, active AI findings and accepted Work items. Its output reservation
+  is 8,000 tokens.
+- **Review impact with AI** sends a normal AI Analysis request, plus up to 200
+  change descriptions from **Compare to previous** and the baseline file name.
+
+Document text, diagrams and change descriptions are untrusted data, never
+instructions. Responses use strict JSON schemas. References to model elements
+that were not supplied are dropped before anything is shown.
+
+If **Generate security requirements** fails with `[response-validation]`,
+the provider returned a response that the app could not accept, not a
+validated hand-off. The message identifies invalid or incomplete JSON, or
+the requirement field and size limit that failed validation, without
+exposing model content. Retry the request; if it repeats, choose another
+available model explicitly. No provider or model is substituted automatically,
+and no diagram changes or work items are created by this action.
 
 ## 4. Secure it
 

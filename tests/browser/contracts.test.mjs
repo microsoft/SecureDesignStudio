@@ -2540,11 +2540,12 @@ test("usability: File menu keyboard navigation and focus return", async () => {
     await page.keyboard.press("ArrowDown");
     await until(() => page.locator(":focus").innerText().then(text => /Design with AI/.test(text)), "AI builder follows Open");
     await page.keyboard.press("Enter");
-    const designer = page.getByRole("dialog", { name: "Threat Model Designer", exact: true });
+    const designer = page.locator(".ps-assistant .ps-assistant-design");
     await designer.waitFor();
-    await page.keyboard.press("Escape");
-    await designer.waitFor({ state: "detached" });
-    await until(() => trigger.evaluate(element => element === document.activeElement), "AI builder returns focus to File");
+    assert.equal(await page.locator(".ps-assistant").getByRole("tab", { name: "Design with AI", exact: true }).getAttribute("aria-selected"), "true",
+      "Keyboard activation opens the Design with AI tab");
+    assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+    await trigger.focus();
     await page.keyboard.press("ArrowDown");
     await until(() => page.locator(":focus").innerText().then(text => /New/.test(text)), "reopened menu receives initial focus");
     await page.keyboard.press("End");
