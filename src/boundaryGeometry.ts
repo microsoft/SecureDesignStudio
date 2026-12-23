@@ -73,6 +73,38 @@ export function expandRectToContain(outer: Rect, inner: Rect): Rect {
   };
 }
 
+export function fitBoundariesToNodes(
+  boundaries: readonly Pick<PsBoundary, "id" | "nodeIds" | "position" | "size">[],
+  nodes: ReadonlyMap<string, Rect>,
+): Map<string, Rect> {
+  const entries = boundaries.map((boundary, index) => ({
+    boundary, index, members: new Set(boundary.nodeIds.filter(id => nodes.has(id))),
+  }));
+  const fitted = new Map<string, Rect>();
+  for (const entry of [...entries].sort((a, b) => a.members.size - b.members.size || b.index - a.index)) {
+    const { boundary, members } = entry;
+    const contents = [...members].map(id => nodes.get(id)!);
+    if (!contents.length) {
+      fitted.set(boundary.id, { position: boundary.position, size: boundary.size });
+      continue;
+    }
+    // Match compound layout's nesting, including its order for equal memberships.
+    for (const child of entries) {
+      if (!child.members.size ||
+          !(members.size > child.members.size || entry.index < child.index) ||
+          ![...child.members].every(id => members.has(id))) continue;
+      const rect = fitted.get(child.boundary.id);
+      if (rect) contents.push(rect);
+    }
+    const bounds = contents.reduce(expandRectToContain);
+    fitted.set(boundary.id, {
+      position: { x: bounds.position.x - 48, y: bounds.position.y - 64 },
+      size: { width: bounds.size.width + 96, height: bounds.size.height + 112 },
+    });
+  }
+  return new Map(boundaries.map(boundary => [boundary.id, fitted.get(boundary.id)!]));
+}
+
 export function placeNodeOutsideBoundary(
   node: PsNode,
   boundary: PsBoundary,
