@@ -1,11 +1,11 @@
 import { Graph, layout, type EdgeLabel, type GraphLabel, type NodeLabel } from "@dagrejs/dagre";
-import { DEFAULT_NODE_SIZE, expandRectToContain, nodeRect, type Rect } from "./boundaryGeometry";
+import { DEFAULT_NODE_SIZE, expandRectToContain, fitBoundariesToNodes, nodeRect, type Rect } from "./boundaryGeometry";
 import { uid, type Position, type PsDocument, type Scenario, type ScenarioLayout, type Size, type Waypoint } from "./types";
 
 export interface DeclutterInput {
   nodes: { id: string; size?: Size }[];
   edges: { id: string; source: string; target: string; labelSize: Size }[];
-  boundaries: { id: string; size: Size; nodeIds: string[] }[];
+  boundaries: { id: string; position: Position; size: Size; nodeIds: string[] }[];
   annotations: { id: string; size: Size }[];
 }
 
@@ -108,7 +108,7 @@ export function declutterDocument(
     };
   };
   const nodeRects = new Map(input.nodes.map(node => [node.id, readRect(nodeKeys.get(node.id)!)]));
-  const boundaryRects = new Map(input.boundaries.map((boundary, i) => [boundary.id, readRect(boundaryKeys[i])]));
+  const boundaryRects = fitBoundariesToNodes(input.boundaries, nodeRects);
   const annotationRects = new Map(input.annotations.map((annotation, i) => [annotation.id, readRect(`a${i}`)]));
   const routes = new Map(edges.map((edge, i) => {
     const route = graph.edge(nodeKeys.get(edge.source)!, nodeKeys.get(edge.target)!, `e${i}`);

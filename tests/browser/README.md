@@ -82,8 +82,11 @@ No live AI quality, live-room or participant-usability result is implied.
 
 Declutter contracts exercise measured full-label spacing, visible-scenario
 scope, saved geometry, unchanged model meaning, immediate pointer dragging,
-separate drag/layout Undo, Redo, native save/open and autosave reload. They
-also cover stable view switches, no-op history, 320px keyboard access and
+separate drag/layout Undo, Redo, native save/open and autosave reload.
+Boundary-sizing contracts cover member-fitted borders rather than routing-space
+extents, nested header clearance, retained empty-boundary geometry, and fitted
+sizes through Undo/Redo and native Save/reopen. They also cover stable view
+switches, no-op history, 320px keyboard access and
 explicit unchanged-state failure for crossing boundary memberships. These
 test checks do not establish readability of a real model or participant
 usability; inspect the supplied diagram separately.

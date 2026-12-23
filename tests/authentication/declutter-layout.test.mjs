@@ -9,7 +9,7 @@ const { declutterDocument, applyScenarioDeclutter, scenarioDocument, updateScena
 const { normalizeDoc } = await import("../../src/store.tsx");
 const { createYShape } = await import("../../src/collab/yDoc.ts");
 const { reconcileLocalToY, buildDocFromY } = await import("../../src/collab/reconcile.ts");
-const { containsRect, nodeRect } = await import("../../src/boundaryGeometry.ts");
+const { containsRect, fitBoundariesToNodes, nodeRect } = await import("../../src/boundaryGeometry.ts");
 const { exportTm7 } = await import("../../src/tm7Export.ts");
 const { exportVsdx } = await import("../../src/vsdxExport.ts");
 const { flowEdgePath } = await import("../../src/components/FlowEdge.tsx");
@@ -240,6 +240,39 @@ test("Declutter separates measured labels and nodes for parallel, cyclic, self a
   assert.strictEqual(declutterDocument(next, inputFor(next)), next, "repeat click is a no-op, including waypoint IDs");
 });
 
+test("Declutter fits a single-node trust boundary independently of parallel-flow routing space", () => {
+  const doc = normalizeDoc(modelFixture().doc);
+  doc.edges.push(...Array.from({ length: 20 }, (_, i) => ({ ...doc.edges[0], id: `sizing-flow-${i}` })));
+  doc.boundaries = [{
+    ...boundary("trust", ["n_client"]), title: "Trust", type: "security",
+    position: { x: -1000, y: -1000 }, size: { width: 5000, height: 5000 },
+  }];
+  const original = structuredClone(doc);
+  const next = declutterDocument(doc, inputFor(doc));
+  const member = nodeRect(next.nodes.find(node => node.id === "n_client"));
+  assert.deepEqual(next.boundaries[0], {
+    ...doc.boundaries[0],
+    position: { x: member.position.x - 48, y: member.position.y - 64 },
+    size: { width: member.size.width + 96, height: member.size.height + 112 },
+  });
+  assert.strictEqual(declutterDocument(next, inputFor(next)), next, "Repeat Optimize cannot reinflate a boundary");
+  assert.deepEqual(doc, original);
+});
+
+test("Declutter fits nested/equal boundaries with header space and retains empty geometry", () => {
+  const nodes = new Map([["member", { position: { x: -300, y: -200 }, size: { width: 220, height: 90 } }]]);
+  const boundaries = [boundary("outer", ["member", "hidden"]), boundary("inner", ["member"]),
+    boundary("empty", [])];
+  boundaries[1].size = { width: 1, height: 1 };
+  const before = structuredClone(boundaries);
+  const fitted = fitBoundariesToNodes(boundaries, nodes);
+  assert.deepEqual(fitted.get("inner"), { position: { x: -348, y: -264 }, size: { width: 316, height: 202 } });
+  assert.deepEqual(fitted.get("outer"), { position: { x: -396, y: -328 }, size: { width: 412, height: 314 } });
+  assert.deepEqual(fitted.get("empty"), { position: boundaries[2].position, size: boundaries[2].size });
+  assert.deepEqual(boundaries, before);
+  assert.deepEqual(fitBoundariesToNodes(boundaries.map(b => ({ ...b, ...fitted.get(b.id) })), nodes), fitted);
+});
+
 test("Declutter limits changes to the supplied visible scope and preserves hidden members of shared boundaries", () => {
   const doc = normalizeDoc(modelFixture().doc);
   doc.boundaries = [{
@@ -277,6 +310,8 @@ test("Declutter retains nested boundary membership, empty boundaries and annotat
   for (const b of next.boundaries) for (const id of b.nodeIds) {
     assert.ok(containsRect(b, nodeRect(next.nodes.find(node => node.id === id))));
   }
+  assert.ok(containsRect(next.boundaries[0], next.boundaries[1]), "Outer boundary includes the nested header");
+  assert.deepEqual(next.boundaries[2], doc.boundaries[2], "Empty boundary keeps its authored geometry");
 });
 
 test("Declutter rejects crossing boundary memberships before mutation and leaves empty diagrams unchanged", () => {

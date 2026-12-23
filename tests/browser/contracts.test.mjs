@@ -511,6 +511,54 @@ async function waitForMeasuredDiagram(page) {
   }, autosaveKey), "rendered node sizes saved");
 }
 
+test("regression: Optimize fits a trust boundary to its member instead of parallel-flow routing space", async () => {
+  await harness.run("regression: fitted trust boundary", async ({ page }) => {
+    const fixture = modelFixture();
+    fixture.doc.edges.push(...Array.from({ length: 20 }, (_, i) => ({
+      ...structuredClone(fixture.doc.edges[0]), id: `sizing-flow-${i}`,
+    })));
+    fixture.doc.boundaries = [{
+      id: "sizing-boundary", type: "security", title: "Trust boundary", nodeIds: ["n_client"],
+      position: { x: -1000, y: -1000 }, size: { width: 5000, height: 5000 },
+    }];
+    fixture.doc.scenarios[0].edgeIds = fixture.doc.edges.filter(edge => edge.id !== "e_archive").map(edge => edge.id);
+    fixture.doc.scenarios[0].boundaryIds = ["sizing-boundary"];
+    await page.locator("#ps-file-open-input").setInputFiles({
+      name: "boundary-sizing.tma", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(fixture)),
+    });
+    await until(() => page.getByLabel("Document status").getByText("boundary-sizing.tma", { exact: true }).count(), "boundary fixture");
+    await waitForMeasuredDiagram(page);
+    const before = await savedDiagram(page);
+    const button = page.getByRole("button", { name: "Optimize diagram", exact: true });
+    await button.click();
+    await until(async () => (await savedDiagram(page)).past.length === before.past.length + 1, "boundary fit snapshot");
+    const after = await savedDiagram(page);
+    const drawing = scenarioGeometry(after.doc, "s_primary");
+    const member = drawing.nodes.find(node => node.id === "n_client");
+    const boundary = drawing.boundaries[0];
+    assert.deepEqual(boundary.position, { x: member.position.x - 48, y: member.position.y - 64 });
+    assert.deepEqual(boundary.size, { width: member.size.width + 96, height: member.size.height + 112 });
+    const rendered = await page.locator('.react-flow__node-boundary[data-id="sizing-boundary"]').evaluate(element => ({
+      width: element.offsetWidth, height: element.offsetHeight,
+    }));
+    assert.deepEqual(rendered, boundary.size, "Canvas uses the saved fitted size");
+    assert.deepEqual(declutterMeaning(after.doc), declutterMeaning(before.doc));
+    await button.click();
+    assert.deepEqual((await savedDiagram(page)).doc, after.doc);
+    assert.equal((await savedDiagram(page)).past.length, after.past.length);
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    assert.deepEqual((await savedDiagram(page)).doc, before.doc);
+    await page.getByRole("button", { name: "Redo", exact: true }).click();
+    assert.deepEqual((await savedDiagram(page)).doc, after.doc);
+    const native = await exportModel(page);
+    await page.locator("#ps-file-open-input").setInputFiles({
+      name: "boundary-sizing-reopened.tma", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(native)),
+    });
+    await until(() => page.getByLabel("Document status").getByText("boundary-sizing-reopened.tma", { exact: true }).count(), "fitted boundary reopen");
+    assert.deepEqual((await savedDiagram(page)).doc, after.doc);
+  });
+});
+
 test("regression: Declutter saves visible geometry with full labels, immediate dragging and one ordinary Undo", async () => {
   await harness.run("regression: saved editable Declutter", async ({ page, observations }) => {
     await scenario(page).selectOption("");
