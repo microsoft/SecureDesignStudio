@@ -331,7 +331,7 @@ test("work items: real XLSX includes pending/rejected/failed/unknown and every r
       submission: { ...receipt("unknown"), error: long } },
     normalizeWorkItem({ id: "wi_pending", description: "Legacy", link: "example.com" })];
   const before = structuredClone(doc);
-  const sheets = workbook(createFindingsWorkbook(doc, [], new Set(), null, new Date(0)));
+  const sheets = workbook(createFindingsWorkbook(doc, [], null, new Date(0)));
   const rows = sheets.find(sheet => sheet.name === "Work").rows;
   const headings = rows[0], values = header => rows.slice(1).map(row => row[headings.indexOf(header)]);
   assert.deepEqual(headings.slice(0, 3), ["Work item ID", "Description", "Link"]);

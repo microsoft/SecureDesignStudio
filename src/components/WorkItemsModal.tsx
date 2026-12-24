@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useMemo, useEffect, useId, useRef, useState } from "react";
 import { useReviewNavigation, useRevealedReviewRecord } from "../reviewNavigation";
 import { useStore } from "../store";
 import { safeNavigationHref } from "../urlSafety";
@@ -8,6 +8,7 @@ import {
   readSubmissionJournal, submissionEligible, submitWorkBatch, workItemEligibility, workQueueCounts,
   type BatchResult, type WorkEligibility,
 } from "../workSubmission";
+import { collectFindings, type Finding } from "../findingsView";
 import type { PsWorkItem } from "../types";
 import { ADO_MAX_REQUEST_BYTES, AdoRequestError, WORK_ITEM_SEVERITIES, WORK_ITEM_TYPES, isWorkItemSeverity, isWorkItemType, parseAdoConfigurationJson } from "../../shared/adoContract";
 import { prepareAdoWorkExport, createAdoWorkCsv } from "../adoExport";
@@ -48,10 +49,18 @@ function loadProfile() {
 export function WorkItemsModal({
   onClose, embedded = false,
 }: { onClose?: () => void; embedded?: boolean }) {
-  const { doc, documentSessionId, createWorkItem, updateWorkItem, deleteWorkItem, getCurrentWorkItem } = useStore();
+  const store = useStore();
+  const { doc, documentSessionId, createWorkItem, updateWorkItem, deleteWorkItem, getCurrentWorkItem } = store;
   const panelId = useId();
   const close = onClose ?? (() => undefined);
-  const { visitRecord } = useReviewNavigation();
+  const { visitRecord, visitFinding } = useReviewNavigation();
+  const sources = useMemo(() => {
+    const linked = new Map<string, Finding[]>();
+    for (const finding of collectFindings(store)) {
+      if (finding.workItemId) linked.set(finding.workItemId, [...(linked.get(finding.workItemId) ?? []), finding]);
+    }
+    return linked;
+  }, [doc, documentSessionId, store.assistantFindings, store.assistantAnalysis]);
   const revealed = useRevealedReviewRecord("work");
   const [profile] = useState(loadProfile);
   const [config, setConfig] = useState<AdoConfiguration | null>(profile.config);
@@ -266,7 +275,7 @@ export function WorkItemsModal({
         <h2>Security work items</h2>
         {!embedded && <button className="ps-modal-close" aria-label="Close" onClick={close}>Close</button>}
       </header>
-      <p className="ps-modal-help">Name the work, describe it, choose Bug or Task and its severity, then Accept or Reject it. Work Item Type and Severity are required for both types; Weakness Type is optional and may be blank. Accept queues work; only Submit creates ADO items.</p>
+      <p className="ps-modal-help">Name the work, describe it, choose Bug or Task and its severity, then Accept or Reject it. Work Item Type and Severity are required for both types; Weakness Type is optional and may be blank. Choosing Fix on a finding creates an accepted item here. Accept queues work; only Submit creates ADO items.</p>
       <details className="ps-work-config">
         <summary>ADO configuration</summary>
         <p id={`${panelId}-config-help`}>One complete JSON object contains the destination, Inventory ID, Reviewer and field defaults. Paste it here or load the same JSON file. Save applies it to this browser profile; it is not shared with the model. No tenant ID, client ID, PAT or secret belongs here.</p>
@@ -313,8 +322,12 @@ export function WorkItemsModal({
           const eligibility = workItemEligibility(item, journalState.journal);
           const locked = busy || Boolean(receipt && receipt.status !== "failed");
           const safe = safeNavigationHref(item.link);
+          const source = sources.get(item.id);
           return <section className={`ps-work-card${revealed.id === item.id ? " ps-review-record-revealed" : ""}`}
             data-review-kind="work" data-review-id={item.id} key={item.id} aria-label={`Work item ${index + 1}`}>
+            {embedded && source && <p className="ps-work-source">From finding:{" "}
+              <button type="button" onClick={event => visitFinding(source[0].identity, event.currentTarget)}>{source[0].title}</button>
+              {source.length > 1 && ` on ${source.length} elements`}</p>}
             <div className="ps-work-field">
               <label htmlFor={`${panelId}-name-${index}`}>Name</label>
               <input id={`${panelId}-name-${index}`} type="text" value={item.title ?? ""} maxLength={255} disabled={locked}

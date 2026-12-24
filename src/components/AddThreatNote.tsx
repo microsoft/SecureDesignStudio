@@ -47,7 +47,7 @@ export function AddThreatNote({ targetKind, targetId }: {
       <label className="ps-allissues-field">Justification (optional)
         <textarea rows={3} value={draft.justification} onChange={event => setDraft({ ...draft, justification: event.target.value })} />
       </label>
-      <p className="ps-description-below">Free-form authored text, not an analysis or mitigation-completion claim. Explanations may be blank. Severity is unspecified.</p>
+      <p className="ps-description-below">Free-form authored text, not an analysis or mitigation-completion claim. Explanations may be blank. Rate its severity in Findings.</p>
       {error && <p role="alert">{error}</p>}
       <div className="ps-comment-edit-actions">
         <button type="button" onClick={() => {

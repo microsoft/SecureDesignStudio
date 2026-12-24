@@ -1,6 +1,12 @@
 import { SERVICES } from "./services";
 import { normalizeWorkItem } from "./workItems";
-import { captureFindings, normalizeFinding, normalizeFindings, normalizeFindingAnalysis } from "./findings";
+import {
+  captureFindings, normalizeFindings, normalizeFindingAnalysis, normalizeFindingSeverity, normalizeReviewDecision,
+} from "./findings";
+import {
+  adoptDecision, decideFindings, keepDecision, mergeAssistantReview, rateFindings, reopenFindings,
+  type DecisionInput, type FindingRef,
+} from "./reviewDecisions";
 import { normalizeTextAnnotations, normalizeTextAnnotationIds } from "./textAnnotations";
 import { applyScenarioDeclutter, normalizeScenarioLayout, pruneScenarioLayouts,
   scenarioDocument, updateScenarioDocument, type DeclutterInput } from "./declutterLayout";
@@ -21,7 +27,6 @@ import {
 } from "react";
 import type { ChangeItem, ChangeTarget } from "./diff";
 import type { AssistantAnalysisSnapshot, AssistantFinding } from "./designAssistant";
-import type { AssistantFindingLinks } from "./findingsView";
 import { propagateScenarioEdgeData } from "./dataPropagation";
 import { applyDesignerResult, buildDesignerContext, buildDesignPlanContext, designerDocumentKey, describeDesignerChanges, type DesignRequestSnapshot } from "./threatModelDesigner";
 import { createAutosaveSession, loadAutosaveRaw, saveAutosave } from "./autosave";
@@ -103,6 +108,7 @@ import {
   type PsDocument,
   type PsEdge,
   type PsIssue,
+  type FindingSeverity,
   type PsFinding,
   type PsFindingAnalysis,
   type PsNode,
@@ -641,23 +647,18 @@ interface StoreApi {
   // Saved AI review; the session ID on its view is local navigation context only.
   assistantFindings: PsFinding[];
   assistantAnalysis: AssistantAnalysisSnapshot | null;
-  assistantFindingLinks: AssistantFindingLinks | null;
-  setAssistantFindingLinks: Dispatch<SetStateAction<AssistantFindingLinks | null>>;
-  saveAssistantReview: (findings: AssistantFinding[], analysis: PsFindingAnalysis, source: PsDocument) => void;
-  updateFinding: (id: string, patch: Partial<Pick<PsFinding, "status" | "accepted" | "workItemType" | "weaknessType">>) => void;
-  deleteFinding: (id: string) => void;
-  acceptedFindingIds: ReadonlySet<string>;
+  saveAssistantReview: (findings: AssistantFinding[], analysis: PsFindingAnalysis, source: PsDocument) => PsFinding[];
+  decideFindings: (refs: readonly FindingRef[], input: DecisionInput) => string | null;
+  keepFindingDecision: (refs: readonly FindingRef[]) => void;
+  adoptFindingDecision: (id: string, earlierId: string) => void;
+  reopenFindings: (refs: readonly FindingRef[]) => void;
+  rateFindings: (refs: readonly FindingRef[], severity: FindingSeverity | undefined) => void;
   // Right-pane "all comments" view (replaces the normal SidePanel when on).
   allCommentsViewOpen: boolean;
   setAllCommentsViewOpen: (open: boolean) => void;
-  // Right-pane "all issues" view (replaces the normal SidePanel when on).
-  // Mutually exclusive with allCommentsViewOpen — opening one closes the
-  // other.
-  allIssuesViewOpen: boolean;
-  setAllIssuesViewOpen: (open: boolean) => void;
   // Right-pane "Compare to previous" view. Hosts the diff result against a
   // previously-uploaded version of the document. Mutually exclusive with
-  // allCommentsViewOpen / allIssuesViewOpen.
+  // allCommentsViewOpen.
   diffViewOpen: boolean;
   setDiffViewOpen: (open: boolean) => void;
   diffChanges: ChangeItem[];
@@ -786,14 +787,12 @@ interface StoreApi {
     scenarioIds: string[],
     title: string,
     description: string,
-    threatNote?: { origin: "authored-threat"; justification?: string },
-    guidanceReferences?: PsIssue["guidanceReferences"]
+    threatNote?: { origin: "authored-threat"; justification?: string }
   ) => PsIssue;
   updateIssue: (
     id: string,
     patch: Partial<Pick<PsIssue, "title" | "description" | "scenarioIds" | "justification">>
   ) => void;
-  setIssueStatus: (id: string, status: IssueStatus) => void;
   deleteIssue: (id: string) => void;
   addIssueReply: (issueId: string, text: string) => IssueReply | null;
   updateIssueReply: (issueId: string, replyId: string, text: string) => void;
@@ -972,7 +971,7 @@ function appendHistory(entries: HistoryEntry[], entry: HistoryEntry): HistoryEnt
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const { autosaveIntervalMs, openInspector } = useUiShell();
+  const { autosaveIntervalMs, openInspector, inspectorActiveTab, inspectorVisible, reviewNavigation } = useUiShell();
   const libraries = useLibraries();
   const libraryNodes = useMemo(() => libraries.nodes.filter(type =>
     libraries.provenance[`nodes/${type.id.toLowerCase()}`] !== "core"), [libraries]);
@@ -1064,6 +1063,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             validateNodeTypeGuidanceEntries((saved as Partial<PsDocument>).nodeTypes);
             normalizeFindings((saved as Partial<PsDocument>).findings);
             normalizeFindingAnalysis((saved as Partial<PsDocument>).findingAnalysis);
+            const issues = (saved as Partial<PsDocument>).issues;
+            if (Array.isArray(issues)) for (const issue of issues) if (issue && typeof issue === "object") reviewFields(issue);
             const annotations = normalizeTextAnnotations(saved as Partial<PsDocument>);
             for (const scenario of (saved as Partial<PsDocument>).scenarios ?? []) {
               normalizeTextAnnotationIds(scenario, annotations ?? []);
@@ -1384,11 +1385,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const assistantAnalysis = useMemo<AssistantAnalysisSnapshot | null>(() =>
     doc.findingAnalysis ? { ...doc.findingAnalysis, documentSessionId } : null,
   [analysisKey, documentSessionId]);
-  const acceptedFindingIds = useMemo(() =>
-    new Set(assistantFindings.filter(finding => finding.accepted).map(finding => finding.id)), [assistantFindings]);
-  const [assistantFindingLinks, setAssistantFindingLinks] = useState<AssistantFindingLinks | null>(null);
   const [allCommentsViewOpen, setAllCommentsViewOpenRaw] = useState(false);
-  const [allIssuesViewOpen, setAllIssuesViewOpenRaw] = useState(false);
   const [diffViewOpen, setDiffViewOpenRaw] = useState(false);
   const [diffChanges, setDiffChanges] = useState<ChangeItem[]>([]);
   const [diffFileName, setDiffFileName] = useState<string | null>(null);
@@ -1398,24 +1395,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // ever hosts one "all X" list at a time.
   const setAllCommentsViewOpen = useCallback((open: boolean) => {
     setAllCommentsViewOpenRaw(open);
-    if (open) {
-      setAllIssuesViewOpenRaw(false);
-      setDiffViewOpenRaw(false);
-    }
-  }, []);
-  const setAllIssuesViewOpen = useCallback((open: boolean) => {
-    setAllIssuesViewOpenRaw(open);
-    if (open) {
-      setAllCommentsViewOpenRaw(false);
-      setDiffViewOpenRaw(false);
-    }
+    if (open) setDiffViewOpenRaw(false);
   }, []);
   const setDiffViewOpen = useCallback((open: boolean) => {
     setDiffViewOpenRaw(open);
-    if (open) {
-      setAllCommentsViewOpenRaw(false);
-      setAllIssuesViewOpenRaw(false);
-    }
+    if (open) setAllCommentsViewOpenRaw(false);
   }, []);
   const loadDiff = useCallback(
     (changes: ChangeItem[], fileName: string) => {
@@ -1555,28 +1539,35 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const savedFindings = captureFindings(findings, source);
     const savedAnalysis = normalizeFindingAnalysis({ ...analysis, id: uid("fa") });
     if (!savedAnalysis) throw new Error("A completed AI review requires its analysis snapshot.");
+    const merged = mergeAssistantReview(docRef.current, savedFindings, savedAnalysis);
     snapshot();
-    setDoc(current => ({ ...current, findings: savedFindings, findingAnalysis: savedAnalysis }));
+    setDoc(current => ({ ...current, findings: merged, findingAnalysis: savedAnalysis }));
+    return merged.filter(finding => finding.analyzed?.scenarioId === savedAnalysis.scenarioId);
   }, [snapshot, setDoc]);
 
-  const updateFinding = useCallback((
-    id: string, patch: Partial<Pick<PsFinding, "status" | "accepted" | "workItemType" | "weaknessType">>,
-  ) => {
-    const current = docRef.current.findings?.find(finding => finding.id === id);
-    if (!current) throw new Error("This finding is no longer available.");
-    const updated = normalizeFinding({ ...current, ...patch });
-    if (JSON.stringify(current) === JSON.stringify(updated)) return;
+  // Validate against the queued document first, so a rejected decision leaves no undo step.
+  const applyReview = useCallback((transition: (doc: PsDocument) => PsDocument) => {
+    transition(docRef.current);
     snapshot();
-    setDoc(doc => ({ ...doc, findings: doc.findings?.map(finding => finding.id === id ? updated : finding) }));
+    setDoc(transition);
   }, [snapshot, setDoc]);
-
-  const deleteFinding = useCallback((id: string) => {
-    if (!docRef.current.findings?.some(finding => finding.id === id)) {
-      throw new Error("This finding is no longer available.");
-    }
-    snapshot();
-    setDoc(doc => ({ ...doc, findings: doc.findings?.filter(finding => finding.id !== id) }));
-  }, [snapshot, setDoc]);
+  const decideFindingsAction = useCallback((refs: readonly FindingRef[], input: DecisionInput) => {
+    const stamp = { now: Date.now(), workItemId: uid("wi") };
+    applyReview(doc => decideFindings(doc, refs, input, stamp));
+    return input.outcome === "fix" ? stamp.workItemId : null;
+  }, [applyReview]);
+  const keepFindingDecision = useCallback((refs: readonly FindingRef[]) => {
+    const now = Date.now();
+    applyReview(doc => keepDecision(doc, refs, now));
+  }, [applyReview]);
+  const adoptFindingDecision = useCallback((id: string, earlierId: string) => {
+    const now = Date.now();
+    applyReview(doc => adoptDecision(doc, id, earlierId, now));
+  }, [applyReview]);
+  const reopenFindingsAction = useCallback((refs: readonly FindingRef[]) =>
+    applyReview(doc => reopenFindings(doc, refs)), [applyReview]);
+  const rateFindingsAction = useCallback((refs: readonly FindingRef[], severity: FindingSeverity | undefined) =>
+    applyReview(doc => rateFindings(doc, refs, severity)), [applyReview]);
 
   const designerCatalog = useCallback(() => {
     const current = docRef.current;
@@ -1754,7 +1745,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     snapshot();
     setDoc(emptyDocument());
     setDocumentSessionId(current => current + 1);
-    setAssistantFindingLinks(null);
     setDocumentRecoveryError(null);
     setActiveScenarioId(null);
     setSelection(null);
@@ -2778,14 +2768,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       scenarioIds: string[],
       title: string,
       description: string,
-      threatNote?: { origin: "authored-threat"; justification?: string },
-      guidanceReferences?: PsIssue["guidanceReferences"]
+      threatNote?: { origin: "authored-threat"; justification?: string }
     ): PsIssue => {
       const issue: PsIssue = {
         id: uid("i"),
-        ...(guidanceReferences?.length ? { guidanceReferences: guidanceReferences.map(reference => ({
-          ...reference, sources: [...reference.sources],
-        })) } : {}),
         targetKind,
         targetId,
         scenarioIds: [...scenarioIds],
@@ -2818,17 +2804,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setDoc((d) => ({
         ...d,
         issues: d.issues.map((i) => (i.id === id ? { ...i, ...patch } : i)),
-      }));
-    },
-    [snapshot]
-  );
-
-  const setIssueStatus = useCallback(
-    (id: string, status: IssueStatus) => {
-      snapshot();
-      setDoc((d) => ({
-        ...d,
-        issues: d.issues.map((i) => (i.id === id ? { ...i, status } : i)),
       }));
     },
     [snapshot]
@@ -4337,7 +4312,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       snapshot();
       setDoc(newDoc);
       setDocumentSessionId(current => current + 1);
-      setAssistantFindingLinks(null);
       setDocumentRecoveryError(null);
 
       let nextActive: string | null = null;
@@ -4563,7 +4537,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
   const diagramDoc = useMemo(() => scenarioDocument(doc, activeScenarioId), [doc, activeScenarioId]);
 
-  const visibleNodes = useMemo<PsNode[]>(() => {
+  // Temporarily reveal the selected review target without rewriting the reviewer's canvas filters.
+  const origin = reviewNavigation.preview?.tab === inspectorActiveTab ? reviewNavigation.preview
+    : inspectorActiveTab === "properties" ? reviewNavigation.returns.at(-1) : null;
+  const target = inspectorVisible && origin?.session === `${documentSessionId}:${collabRoom?.room ?? ""}` ? origin.canvasTarget : null;
+  const revealed = selection && selection.kind !== "waypoint" && selection.kind === target?.kind && selection.id === target.id
+    ? target : null;
+  const revealedNode = revealed?.kind === "node" ? revealed.id : undefined;
+  const revealedEdge = revealed?.kind === "edge" && (!activeScenario || activeScenario.edgeIds.includes(revealed.id))
+    ? diagramDoc.edges.find(edge => edge.id === revealed.id) : undefined;
+  const filteredNodes = useMemo<PsNode[]>(() => {
     let nodes = diagramDoc.nodes;
     if (activeScenario) {
       const allow = new Set(activeScenario.nodeIds);
@@ -4606,8 +4589,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return nodes;
   }, [diagramDoc.nodes, doc.edges, doc.nodeTypes, activeScenario, filter]);
 
+  const visibleNodes = useMemo(() => {
+    if (!revealedNode && !revealedEdge) return filteredNodes;
+    const ids = new Set(revealedEdge ? [revealedEdge.source, revealedEdge.target] : [revealedNode]);
+    const extra = diagramDoc.nodes.filter(node => ids.has(node.id) && !filteredNodes.includes(node) &&
+      (!activeScenario || activeScenario.nodeIds.includes(node.id)));
+    return extra.length ? [...filteredNodes, ...extra] : filteredNodes;
+  }, [filteredNodes, diagramDoc.nodes, activeScenario, revealedNode, revealedEdge]);
+
   const visibleEdges = useMemo<PsEdge[]>(() => {
-    const visibleNodeIds = new Set(visibleNodes.map((n) => n.id));
+    const visibleNodeIds = new Set(filteredNodes.map((n) => n.id));
     let edges = diagramDoc.edges.filter(
       (e) => visibleNodeIds.has(e.source) && visibleNodeIds.has(e.target)
     );
@@ -4657,8 +4648,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         );
       }
     }
+    if (revealedEdge && !edges.includes(revealedEdge) && visibleNodes.some(node => node.id === revealedEdge.source) &&
+        visibleNodes.some(node => node.id === revealedEdge.target)) return [...edges, revealedEdge];
     return edges;
-  }, [diagramDoc.edges, doc.data, doc.nodes, doc.nodeTypes, doc.scenarios, visibleNodes, activeScenario, filter]);
+  }, [diagramDoc.edges, doc.data, doc.nodes, doc.nodeTypes, doc.scenarios, filteredNodes, visibleNodes, activeScenario, filter, revealedEdge]);
 
   const visibleBoundaries = useMemo<PsBoundary[]>(() => {
     if (!activeScenario) return diagramDoc.boundaries;
@@ -4730,15 +4723,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     assistantFindings,
     assistantAnalysis,
     saveAssistantReview,
-    updateFinding,
-    deleteFinding,
-    acceptedFindingIds,
-    assistantFindingLinks,
-    setAssistantFindingLinks,
+    decideFindings: decideFindingsAction,
+    keepFindingDecision,
+    adoptFindingDecision,
+    reopenFindings: reopenFindingsAction,
+    rateFindings: rateFindingsAction,
     allCommentsViewOpen,
     setAllCommentsViewOpen,
-    allIssuesViewOpen,
-    setAllIssuesViewOpen,
     diffViewOpen,
     setDiffViewOpen,
     diffChanges,
@@ -4789,7 +4780,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     deleteCommentReply,
     addIssue,
     updateIssue,
-    setIssueStatus,
     deleteIssue,
     addIssueReply,
     updateIssueReply,
@@ -5029,6 +5019,13 @@ function sizeOr(value: unknown, fallback: { width: number; height: number }): { 
   const size = value as { width?: unknown; height?: unknown } | null | undefined;
   const side = (v: unknown, d: number) => typeof v === "number" && Number.isFinite(v) && v > 0 ? v : d;
   return { width: side(size?.width, fallback.width), height: side(size?.height, fallback.height) };
+}
+
+function reviewFields(issue: Partial<PsIssue>): Pick<PsIssue, "severity" | "decision"> {
+  return {
+    ...(issue.severity !== undefined ? { severity: normalizeFindingSeverity(issue.severity) } : {}),
+    ...(issue.decision !== undefined ? { decision: normalizeReviewDecision(issue.decision) } : {}),
+  };
 }
 
 export function normalizeDoc(
@@ -5462,6 +5459,7 @@ export function normalizeDoc(
           description: textOr(i.description),
           status:
             i.status === "Resolved" ? "Resolved" : ("Active" as IssueStatus),
+          ...reviewFields(i),
           createdAt: finiteOr(i.createdAt, Date.now()),
           replies: (i.replies ?? []).map((r) => ({
             id: r?.id ?? uid("ir"),

@@ -328,9 +328,9 @@ export function registerDesignerContracts({ getHarness }) {
       await page.getByRole("menuitem", { name: /^Design with AI/ }).click();
       const assistant = page.locator(".ps-assistant");
       const designer = assistant.locator(".ps-assistant-design");
-      const designTab = assistant.getByRole("tab", { name: "Design with AI", exact: true });
+      const designTab = assistant.getByRole("button", { name: "Design with AI", exact: true });
       await designer.waitFor();
-      assert.equal(await designTab.getAttribute("aria-selected"), "true");
+      assert.equal(await designTab.getAttribute("aria-pressed"), "true");
       assert.equal(await page.getByRole("dialog", { name: "Threat Model Designer" }).count(), 0, "No floating designer dialog remains");
       await designer.getByRole("status").filter({ hasText: /credential-free local mode/ }).waitFor();
       await designer.getByRole("button", { name: /^Describe your system/ }).click();
@@ -347,7 +347,7 @@ export function registerDesignerContracts({ getHarness }) {
         await page.keyboard.press("Escape");
         assert.equal(await designer.isVisible(), true, "Closing the toolbar menu must leave Design with AI open");
         await page.getByRole("button", { name: "Zoom out", exact: true }).click();
-        await assistant.getByRole("tab", { name: "AI Analysis", exact: true }).click();
+        await assistant.getByRole("button", { name: "AI Analysis", exact: true }).click();
         await designer.waitFor({ state: "hidden" });
         await designTab.focus();
         await page.keyboard.press("Enter");

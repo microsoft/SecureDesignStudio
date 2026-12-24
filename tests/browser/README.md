@@ -70,14 +70,13 @@ including failed cases, as seven-day workflow artifacts.
 
 ## What is actually covered
 
-Saved-finding contracts cover Resolve/Reopen and confirmed Delete for every
-reference kind, missing targets and reference-free results; exact document
-Undo/Redo, native Save/Open and autosave recovery; 320px keyboard controls,
-popup-owned confirmation and focus after deleting the final result.
-Configured test Assistant checks also cover persisted acceptance,
-independent Issue/Work copies, undoable reanalysis and exported standalone
-recovery. Pure contracts cover strict normalization, safe embedded payloads,
-and concurrent Yjs edits and reviews.
+Triage contracts cover Fix, Accept risk, Not an issue and Reopen, including
+missing targets and reference-free results. They exercise grouped analyzer
+decisions, linked Work, diagram previews, Next, Undo/Redo, native Save/Open,
+autosave recovery, narrow layouts and keyboard focus after a decision.
+Configured Assistant tests use synthetic responses to exercise reruns,
+changed evidence, review-output routing and standalone recovery. Pure
+contracts cover normalization, embedded payloads and concurrent Yjs edits.
 No live AI quality, live-room or participant-usability result is implied.
 
 Declutter contracts exercise measured full-label spacing, visible-scenario
@@ -299,7 +298,7 @@ room IndexedDB persistence. File > New confirmation is an exact-message test
 double for the test fixture; native-dialog experience remains a manual check.
 
 Edges intentionally stays on its tab when selection changes; the pin/follow
-case uses Issues to test ordinary unpinned selection behavior. Assertions use
+case uses Review Comment to test ordinary unpinned selection behavior. Assertions use
 accessible controls and wait for specific observable state transitions rather
 than arbitrary sleeps, forced clicks, or hidden legacy controls.
 

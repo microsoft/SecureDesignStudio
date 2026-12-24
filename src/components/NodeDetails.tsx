@@ -39,7 +39,7 @@ import { DetailsTabs } from "./DetailsTabs";
 import { useDetailsTab } from "./detailsTabStore";
 import { LabelWithTooltip } from "./LabelWithTooltip";
 import { RichText } from "./RichText";
-import { TargetIssuesSection } from "./TargetIssuesSection";
+import { TargetFindingsSection } from "./TargetFindingsSection";
 import { useRemoveFromScenarioWithConfirm } from "./useRemoveFromScenarioWithConfirm";
 import { LibraryMetadataFields } from "./LibraryMetadataFields";
 import { useLibraries } from "../libraries/LibraryProvider";
@@ -609,7 +609,7 @@ export function NodeDetails({ node }: { node: PsNode }) {
         </>
       )}
 
-      <TargetIssuesSection targetKind="node" targetId={node.id} />
+      <TargetFindingsSection targetKind="node" targetId={node.id} />
       <LibraryMetadataFields entity={node} target="node" />
 
       <button className="ps-danger" onClick={() => deleteNode(node.id)}>

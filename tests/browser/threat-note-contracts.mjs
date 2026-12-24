@@ -96,7 +96,7 @@ export function registerThreatNoteContracts({ getHarness, exportModel }) {
       await editor.getByLabel("Title", { exact: true }).fill("Authored node threat");
       await editor.getByLabel("Threat / mitigation notes", { exact: true }).fill("Threat prose\nMitigation still proposed.");
       await editor.getByLabel("Justification (optional)", { exact: true }).fill("A supplied reason");
-      await page.getByRole("tab", { name: /^Issues/ }).click();
+      await page.getByRole("tab", { name: /^Findings\b/ }).click();
       await page.getByRole("tab", { name: /^Properties/ }).click();
       assert.equal(await editor.getByRole("textbox", { name: "Title", exact: true }).inputValue(), "Authored node threat");
       assert.equal(await editor.getByRole("textbox", { name: "Threat / mitigation notes", exact: true }).inputValue(), "Threat prose\nMitigation still proposed.");
@@ -127,11 +127,15 @@ export function registerThreatNoteContracts({ getHarness, exportModel }) {
       await settled();
       assert.deepEqual((await exportModel(page)).doc, saved.doc);
       await page.locator('button[aria-controls="ps-command-menu-review"]').click();
-      await page.getByRole("menuitem", { name: /^Issues\s*\d+$/ }).click();
-      const row = page.locator("#ps-inspector-panel-issues .ps-allissues-row").filter({ hasText: "Authored node threat" });
-      await row.getByRole("button", { name: "Resolve", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Findings", exact: true }).click();
+      const row = page.locator(`#ps-inspector-panel-findings .ps-finding-card[data-finding-id="${note.id}"]`);
+      await row.getByLabel("Severity", { exact: true }).selectOption("high");
+      await row.getByRole("button", { name: "Not an issue", exact: true }).click();
+      await row.getByRole("button", { name: "Out of scope", exact: true }).click();
       const resolved = await exportModel(page);
-      assert.deepEqual(resolved.doc.issues.find(i => i.id === note.id), { ...note, status: "Resolved" });
+      const triaged = resolved.doc.issues.find(i => i.id === note.id);
+      assert.deepEqual(triaged, { ...note, severity: "high", status: "Resolved",
+        decision: { outcome: "not-an-issue", dismissal: "out-of-scope", decidedAt: triaged.decision.decidedAt } });
       await page.waitForFunction(key => JSON.parse(localStorage.getItem(key) || "null")?.doc.issues.some(i => i.status === "Resolved"), autosaveKey);
       await page.reload();
       assert.deepEqual((await exportModel(page)).doc, resolved.doc);
@@ -188,9 +192,9 @@ export function registerThreatNoteContracts({ getHarness, exportModel }) {
       const saved = await exportModel(page);
       assert.deepEqual(saved.doc, withBadges.doc, "All imported fields, including sizes, remain exact");
       const cases = [
-        ["s_primary", ["1 active issue", "1 open comment", "1 resolved comment", "1 resolved issue"]],
-        ["s_archive", ["1 resolved comment", "1 resolved issue"]],
-        ["", ["1 active issue", "1 open comment", "2 resolved comments", "2 resolved issues"]],
+        ["s_primary", ["1 open comment", "1 open finding", "1 resolved comment", "1 resolved finding"]],
+        ["s_archive", ["1 resolved comment", "1 resolved finding"]],
+        ["", ["1 open comment", "1 open finding", "2 resolved comments", "2 resolved findings"]],
         ["s_without_notes", []],
       ];
       for (const [scenarioId, titles] of cases) {
@@ -243,10 +247,10 @@ export function registerThreatNoteContracts({ getHarness, exportModel }) {
         await page.waitForFunction(() => document.querySelector('.react-flow__node-process[data-id="n_api"]')?.classList.contains("selected"));
         assert.match(await reviewedNode.getAttribute("class"), /selected/, "Badge activation selects its own target");
       }
-      const strip = reviewedNode.getByRole("group", { name: "Node comments and issues" });
+      const strip = reviewedNode.getByRole("group", { name: "Node comments and findings" });
       assert.match(await strip.getAttribute("class"), /\bnodrag\b/);
       assert.match(await strip.getAttribute("class"), /\bnopan\b/);
-      const badgeBox = await reviewedNode.getByTitle("1 active issue", { exact: true }).boundingBox();
+      const badgeBox = await reviewedNode.getByTitle("1 open finding", { exact: true }).boundingBox();
       assert.ok(badgeBox);
       await page.mouse.move(badgeBox.x + badgeBox.width / 2, badgeBox.y + badgeBox.height / 2);
       await page.mouse.down();

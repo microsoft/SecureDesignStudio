@@ -2,7 +2,7 @@ import { isWorkItemType } from "../shared/adoContract";
 import { parseAnalysisNotes } from "../shared/designContract";
 import type { AiGuidanceReference } from "../shared/aiDesignGuidance";
 import type { AssistantFinding, AssistantReference } from "./designAssistant";
-import type { PsDocument, PsFinding, PsFindingAnalysis } from "./types";
+import type { FindingSeverity, PsDocument, PsFinding, PsFindingAnalysis, ReviewDecision } from "./types";
 
 function object(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -49,12 +49,55 @@ function guidance(value: unknown): AiGuidanceReference[] {
   });
 }
 
-export function normalizeFinding(value: unknown): PsFinding {
-  const entry = object(value, "Finding");
-  const severity = entry.severity;
-  if (severity !== "critical" && severity !== "high" && severity !== "medium" && severity !== "low") {
+function timestamp(value: unknown, label: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || !Number.isFinite(new Date(value).getTime())) {
+    throw new Error(`${label} is invalid.`);
+  }
+  return value;
+}
+
+export function normalizeFindingSeverity(value: unknown): FindingSeverity {
+  if (value !== "critical" && value !== "high" && value !== "medium" && value !== "low") {
     throw new Error("Finding severity is invalid.");
   }
+  return value;
+}
+
+export function normalizeReviewDecision(value: unknown): ReviewDecision {
+  const entry = object(value, "Finding decision");
+  const { outcome, dismissal, reopened } = entry;
+  if (outcome !== "fix" && outcome !== "accept-risk" && outcome !== "not-an-issue") {
+    throw new Error("Finding decision outcome is invalid.");
+  }
+  if (dismissal !== undefined && dismissal !== "duplicate" && dismissal !== "false-positive" && dismissal !== "out-of-scope") {
+    throw new Error("Finding decision dismissal reason is invalid.");
+  }
+  if (reopened !== undefined && reopened !== "evidence" && reopened !== "reviewer") {
+    throw new Error("Finding decision reopened state is invalid.");
+  }
+  return {
+    outcome, decidedAt: timestamp(entry.decidedAt, "Finding decision timestamp"),
+    ...(entry.reason !== undefined ? { reason: text(entry.reason, "Finding decision reason") } : {}),
+    ...(entry.owner !== undefined ? { owner: text(entry.owner, "Finding decision owner") } : {}),
+    ...(dismissal !== undefined ? { dismissal } : {}),
+    ...(entry.workItemId !== undefined ? { workItemId: text(entry.workItemId, "Finding decision work item ID", true) } : {}),
+    ...(entry.evidence !== undefined ? { evidence: text(entry.evidence, "Finding decision evidence", true) } : {}),
+    ...(reopened !== undefined ? { reopened } : {}),
+  };
+}
+
+function analyzed(value: unknown): NonNullable<PsFinding["analyzed"]> {
+  const entry = object(value, "Finding analysis source");
+  return {
+    scenarioId: text(entry.scenarioId, "Finding analysis source scenario ID", true),
+    scenarioName: text(entry.scenarioName, "Finding analysis source scenario name"),
+    at: timestamp(entry.at, "Finding analysis source timestamp"),
+  };
+}
+
+export function normalizeFinding(value: unknown): PsFinding {
+  const entry = object(value, "Finding");
+  const severity = normalizeFindingSeverity(entry.severity);
   const status = entry.status === undefined ? "Active" : entry.status;
   if (status !== "Active" && status !== "Resolved") {
     throw new Error("Finding status must be Active or Resolved.");
@@ -80,6 +123,9 @@ export function normalizeFinding(value: unknown): PsFinding {
     category: text(entry.category, "Finding category"), severity, status,
     rationale: text(entry.rationale, "Finding rationale"),
     recommendation: text(entry.recommendation, "Finding recommendation"), references,
+    ...(entry.decision !== undefined ? { decision: normalizeReviewDecision(entry.decision) } : {}),
+    ...(entry.reviewSeverity !== undefined ? { reviewSeverity: normalizeFindingSeverity(entry.reviewSeverity) } : {}),
+    ...(entry.analyzed !== undefined ? { analyzed: analyzed(entry.analyzed) } : {}),
     ...(entry.accepted !== undefined ? { accepted: entry.accepted } : {}),
     ...(entry.workItemType !== undefined ? { workItemType: entry.workItemType } : {}),
     ...(entry.weaknessType !== undefined ? { weaknessType: text(entry.weaknessType, "Finding weakness type") } : {}),
@@ -104,10 +150,7 @@ export function normalizeFindings(value: unknown): PsFinding[] | undefined {
 export function normalizeFindingAnalysis(value: unknown): PsFindingAnalysis | undefined {
   if (value === undefined) return undefined;
   const entry = object(value, "Finding analysis");
-  if (typeof entry.createdAt !== "number" || !Number.isFinite(entry.createdAt) || entry.createdAt < 0 ||
-      !Number.isFinite(new Date(entry.createdAt).getTime())) {
-    throw new Error("Finding analysis timestamp is invalid.");
-  }
+  const createdAt = timestamp(entry.createdAt, "Finding analysis timestamp");
   const { nodeCount, flowCount, findingsTruncated } = entry;
   if ((nodeCount !== undefined || flowCount !== undefined) &&
       (typeof nodeCount !== "number" || !Number.isSafeInteger(nodeCount) || nodeCount < 0 ||
@@ -121,7 +164,7 @@ export function normalizeFindingAnalysis(value: unknown): PsFindingAnalysis | un
     ...(entry.id !== undefined ? { id: text(entry.id, "Finding analysis ID", true) } : {}),
     scenarioId: text(entry.scenarioId, "Finding analysis scenario ID", true),
     scenarioName: text(entry.scenarioName, "Finding analysis scenario name"),
-    createdAt: entry.createdAt, answer: text(entry.answer, "Finding analysis answer"),
+    createdAt, answer: text(entry.answer, "Finding analysis answer"),
     ...parseAnalysisNotes(entry),
     ...(nodeCount !== undefined ? { nodeCount, flowCount } : {}),
     ...(findingsTruncated !== undefined ? { findingsTruncated } : {}),
@@ -137,7 +180,8 @@ export function captureFindings(findings: readonly AssistantFinding[], doc: PsDo
   const exists = (reference: AssistantReference) => (reference.kind === "node" ? doc.nodes
     : reference.kind === "edge" ? doc.edges : doc.boundaries).some(item => item.id === reference.id);
   return normalizeFindings(findings.map(finding => ({
-    ...finding, status: "Active", accepted: false,
+    ...finding, status: "Active",
+    accepted: undefined, decision: undefined, reviewSeverity: undefined, analyzed: undefined,
     focusReference: finding.references.find(exists),
     issueReference: finding.references.find(item => item.kind !== "boundary" && exists(item)),
   })))!;

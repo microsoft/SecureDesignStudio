@@ -18,8 +18,9 @@ export type InspectorPresentation = "docked" | "floating" | "window";
 export type InspectorTab =
   | "properties"
   | "edges"
-  | "issues"
   | "assistant"
+  | "chat"
+  | "design"
   | "findings"
   | "comments"
   | "deviations"
@@ -64,8 +65,6 @@ interface UiShellApi extends UiPreferences {
   requestFitView: () => void;
   changeReviewRequest: number;
   requestChangeReview: () => void;
-  designRequest: number;
-  requestDesign: () => void;
   designSessionOpen: boolean;
   setDesignSessionOpen: (open: boolean) => void;
   diagramPreview: DiagramPreviewState | null;
@@ -94,7 +93,6 @@ const DEFAULT_PREFERENCES: UiPreferences = {
 const INSPECTOR_TABS = new Set<InspectorTab>([
   "properties",
   "edges",
-  "issues",
   "assistant",
   "findings",
   "comments",
@@ -123,6 +121,8 @@ function loadPreferences(): UiPreferences {
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return DEFAULT_PREFERENCES;
     const candidate = parsed as Partial<UiPreferences>;
+    // The Issues tab was merged into Findings.
+    if ((parsed as { inspectorActiveTab?: unknown }).inspectorActiveTab === "issues") candidate.inspectorActiveTab = "findings";
     return {
       outOfScopeColor: typeof candidate.outOfScopeColor === "string" && /^#[0-9a-f]{6}$/i.test(candidate.outOfScopeColor)
         ? candidate.outOfScopeColor : DEFAULT_PREFERENCES.outOfScopeColor,
@@ -174,7 +174,6 @@ export function UiShellProvider({ children }: { children: ReactNode }) {
   );
   const [fitViewRequest, setFitViewRequest] = useState(0);
   const [changeReviewRequest, setChangeReviewRequest] = useState(0);
-  const [designRequest, setDesignRequest] = useState(0);
   const [designSessionOpen, setDesignSessionOpen] = useState(false);
   const [diagramPreview, setDiagramPreview] = useState<DiagramPreviewState | null>(null);
   const [reopenFocusRequest, setReopenFocusRequest] = useState(0);
@@ -196,7 +195,9 @@ export function UiShellProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(preferences));
+      const tab = preferences.inspectorActiveTab;
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(tab === "chat" || tab === "design"
+        ? { ...preferences, inspectorActiveTab: "assistant" } : preferences));
     } catch {
       // UI preferences are optional when browser storage is unavailable.
     }
@@ -316,15 +317,13 @@ export function UiShellProvider({ children }: { children: ReactNode }) {
       requestFitView: () => setFitViewRequest((current) => current + 1),
       changeReviewRequest,
       requestChangeReview: () => setChangeReviewRequest((current) => current + 1),
-      designRequest,
-      requestDesign: () => setDesignRequest((current) => current + 1),
       designSessionOpen,
       setDesignSessionOpen,
       diagramPreview,
       setDiagramPreview,
       reopenFocusRequest,
     };
-  }, [preferences, documentFileName, fitViewRequest, changeReviewRequest, designRequest, designSessionOpen, diagramPreview, reopenFocusRequest, inspectorPresentation, reviewNavigation, findingDetail, endReviewNavigation]);
+  }, [preferences, documentFileName, fitViewRequest, changeReviewRequest, designSessionOpen, diagramPreview, reopenFocusRequest, inspectorPresentation, reviewNavigation, findingDetail, endReviewNavigation]);
 
   return (
     <UiShellContext.Provider value={value}>{children}</UiShellContext.Provider>

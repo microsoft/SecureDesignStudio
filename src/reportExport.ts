@@ -1,3 +1,4 @@
+import { decisionSummary, effectiveSeverity } from "./reviewDecisions";
 import type { CatalogDefinitionSnapshot, PsDocument, Scenario } from "./types";
 import { nodeDfdSummary, flowDfdSummary, resolveNodeReviewScope, formatDfdValue } from "./dfdSemantics";
 import {
@@ -309,8 +310,13 @@ export function buildReviewReportHtml(options: {
       storedAt,
     ];
   });
-  const issueRows = issues.map((issue) => [
+  // AI output reaches the report only after a reviewer has decided it.
+  const decidedAi = (doc.findings ?? []).filter(finding => finding.decision && !finding.decision.reopened
+    && (finding.analyzed?.scenarioId ?? doc.findingAnalysis?.scenarioId) === scenario.id);
+  const issueRows = [...issues.map((issue) => [
     escapeHtml(issue.status),
+    escapeHtml(issue.severity ?? "Not rated"),
+    `<span class="flow-rights">${escapeHtml(issue.decision ? decisionSummary(issue.decision) : "Not recorded")}</span>`,
     escapeHtml(issue.origin === "authored-threat" && !issue.kind ? "Authored threat note" : issue.kind ? "Analyze" : "Manual / accepted AI"),
     escapeHtml(issue.kind
       ? issue.notEvaluatedReason ? ISSUE_NOT_EVALUATED_LABELS[issue.notEvaluatedReason] : "No evaluation limitation recorded"
@@ -323,7 +329,16 @@ export function buildReviewReportHtml(options: {
     ),
     `<span class="flow-rights">${escapeHtml(issue.description)}${issue.origin === "authored-threat" && !issue.kind
       ? `\n\nJustification: ${escapeHtml(issue.justification || "(not supplied)")}` : ""}</span>`,
-  ]);
+  ]), ...decidedAi.map(finding => [
+    escapeHtml(finding.status),
+    escapeHtml(effectiveSeverity(finding)),
+    `<span class="flow-rights">${escapeHtml(decisionSummary(finding.decision!))}</span>`,
+    "AI analysis, decided by a reviewer",
+    "Not applicable",
+    escapeHtml(finding.title),
+    escapeHtml(finding.references.map(reference => reference.label || reference.id).join(", ") || "Not recorded"),
+    `<span class="flow-rights">${escapeHtml(`${finding.rationale}\n\nRecommended action: ${finding.recommendation}`)}</span>`,
+  ])];
   const metadataRows = [
     ...nodes.map(entity => ({ entity, kind: "Node" })),
     ...edges.map(entity => ({ entity, kind: "Flow" })),
@@ -387,7 +402,7 @@ export function buildReviewReportHtml(options: {
 :root{font-family:Segoe UI,Arial,sans-serif;color:#242424;background:#fff}*{box-sizing:border-box}body{margin:0}main{max-width:1180px;margin:0 auto;padding:32px}header{border-bottom:3px solid #0f6cbd;padding-bottom:18px;margin-bottom:24px}h1{font-size:26px;margin:0 0 6px}h2{font-size:18px;margin:28px 0 10px;color:#0f548c}p{line-height:1.5}.meta{display:flex;gap:18px;flex-wrap:wrap;color:#616161;font-size:13px}.summary{display:grid;grid-template-columns:repeat(6,minmax(100px,1fr));gap:10px}.metric{border:1px solid #d1d1d1;padding:12px}.metric strong{display:block;font-size:22px;color:#0f6cbd}.diagram{width:100%;max-height:650px;object-fit:contain;border:1px solid #d1d1d1;background:#fafafa}.table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #d1d1d1;padding:7px;text-align:left;vertical-align:top}th{background:#f3f3f3}.empty{color:#616161}footer{margin-top:32px;padding-top:12px;border-top:1px solid #d1d1d1;color:#616161;font-size:11px}@media print{main{max-width:none;padding:12mm}.no-print{display:none}h2{break-after:avoid}tr,img{break-inside:avoid}.table-wrap{overflow:visible}}
 </style></head><body><main>
 <header><h1>SecureDesignStudio Review Report</h1><div class="meta"><span>Document: ${escapeHtml(documentFileName)}</span><span>Scenario: ${escapeHtml(scenario.name)}</span><span>Generated: ${escapeHtml(generatedAt)}</span></div></header>
-<section><h2>Executive summary</h2><p>${escapeHtml(scenario.description || "No scenario description provided.")}</p><div class="summary"><div class="metric"><strong>${nodes.length}</strong>Nodes</div><div class="metric"><strong>${edges.length}</strong>Flows</div><div class="metric"><strong>${boundaries.length}</strong>Boundaries</div><div class="metric"><strong>${issues.length}</strong>Issues</div><div class="metric"><strong>${deviations.length}</strong>Deviations</div><div class="metric"><strong>${data.length}</strong>Data items</div></div></section>
+<section><h2>Executive summary</h2><p>${escapeHtml(scenario.description || "No scenario description provided.")}</p><div class="summary"><div class="metric"><strong>${nodes.length}</strong>Nodes</div><div class="metric"><strong>${edges.length}</strong>Flows</div><div class="metric"><strong>${boundaries.length}</strong>Boundaries</div><div class="metric"><strong>${issueRows.length}</strong>Findings</div><div class="metric"><strong>${deviations.length}</strong>Deviations</div><div class="metric"><strong>${data.length}</strong>Data items</div></div></section>
 ${diagramDataUrl ? `<section><h2>Scenario diagram</h2><img class="diagram" src="${diagramDataUrl}" alt="${escapeHtml(scenario.name)} diagram"></section>` : ""}
 <section><h2>Boundaries</h2><p>Network notes are declared intent, not verified enforcement or compliance. Blank means undocumented. Notes retained on privacy boundaries are inactive and are not shown here.</p>${table(["Title", "Type", "Subtype", ...BOUNDARY_NETWORK_FIELDS.map(field => field.label)], boundaries.map((boundary) => [
   escapeHtml(boundary.title), escapeHtml(boundary.type),
@@ -408,11 +423,11 @@ ${diagramDataUrl ? `<section><h2>Scenario diagram</h2><img class="diagram" src="
 <section><h2>Data flow inventory</h2><p>Communication profiles and authentication are declared design intent, not verified negotiated transport protection or deployed grants. Not specified is not proof of plaintext or encryption. Required access rights are not verified grants or compliance. Retained identity evidence is historical compatibility data.</p>${table(["#", "Flow", "Source", "Target", "Scope context", "Protocol", "Authentication", "Caller Application ID", "Audience", "Retained identity evidence", "Required access rights", "Request data", "Response data"], edgeRows)}</section>
 <section><h2>Data inventory and retention</h2>${table(["Data element", "Classification", "Sample", "Stored / processed at"], dataRows)}</section>
 ${metadataRows.length ? `<section><h2>Custom metadata</h2>${table(["Type", "Element", "Field", "Value"], metadataRows)}</section>` : ""}
-<section><h2>Security and privacy findings</h2><p>Active/Resolved is the review status, not an analysis result. Not re-evaluated findings may contain retained or partial evidence. No recorded limitation does not certify freshness or complete model coverage.</p>${table(["Status", "Source", "Evaluation", "Finding", "Affected element", "Details"], issueRows)}</section>
+<section><h2>Security and privacy findings</h2><p>Active/Resolved is the review status, not an analysis result. Not re-evaluated findings may contain retained or partial evidence. No recorded limitation does not certify freshness or complete model coverage.</p>${table(["Status", "Severity", "Decision", "Source", "Evaluation", "Finding", "Affected element", "Details"], issueRows)}</section>
 <section><h2>Comments and discussions</h2>${table(["Status", "Affected element", "Comment", "Replies"], commentRows)}</section>
 <section><h2>Deviations</h2>${table(["Status", "Kind", "Deviation", "Affected element", "Explanation", "Evidence IDs", "Sample calls"], deviationRows)}</section>
 <section><h2>Work items</h2>${table(["Description", "Tracking link"], workRows)}</section>
-<footer>Generated by SecureDesignStudio v${escapeHtml(appVersion)}. Analyze findings are deterministic policy checks. AI-assisted findings appear only after a user accepts them into Issues or Work Items. Review all generated content before relying on it.</footer>
+<footer>Generated by SecureDesignStudio v${escapeHtml(appVersion)}. Analyze findings are deterministic policy checks. AI-assisted findings appear only after a reviewer decides them. Review all generated content before relying on it.</footer>
 </main></body></html>`;
 }
 

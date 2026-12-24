@@ -107,11 +107,12 @@ test("saved findings: AI responses cannot set review decisions or substitute nav
     { id: "n_present", title: "Present", type: "", position: { x: 0, y: 0 } },
   ] });
   const present = { kind: "node", id: "n_present", label: "Present" };
-  const response = { ...finding, references: [reference, present] };
+  const response = { ...finding, references: [reference, present], reviewSeverity: "low",
+    decision: { outcome: "not-an-issue", decidedAt: 1 } };
   const before = structuredClone(response);
   const captured = captureFindings([response], doc)[0];
   assert.equal(captured.status, "Active");
-  assert.equal(captured.accepted, false);
+  for (const field of ["accepted", "decision", "reviewSeverity"]) assert.equal(field in captured, false);
   assert.deepEqual(captured.focusReference, present);
   assert.deepEqual(captured.issueReference, present);
   assert.deepEqual(response, before);

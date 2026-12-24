@@ -1326,13 +1326,13 @@
     },
     {
       "name": "semver",
-      "version": "7.8.4",
+      "version": "7.8.6",
       "license": "ISC",
       "scopes": [
         "API"
       ],
-      "sourceUrl": "https://registry.npmjs.org/semver/-/semver-7.8.4.tgz",
-      "integrity": "sha512-rUCObTnP32Q08R2uuIrt7r9PlEonuTmtuXYcW6s5kjdlj3xbnwe+21yXptAUYcMAABLkYYTtnmzb3w3EDZfueA==",
+      "sourceUrl": "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz",
+      "integrity": "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==",
       "notices": [
         {
           "file": "LICENSE",

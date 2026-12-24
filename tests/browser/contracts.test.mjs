@@ -85,8 +85,8 @@ async function settleNavigationNodes(page) {
   }, autosaveKey), "all fixture geometry measured before observing navigation");
 }
 
-test("regression: saved findings resolve, reopen and delete with native and history parity", async () => {
-  await harness.run("regression: saved finding lifecycle", async ({ page, observations }) => {
+test("regression: triage decisions keep native files, history and recovery in step", async () => {
+  await harness.run("regression: triage decision lifecycle", async ({ page, observations }) => {
     const input = modelFixture();
     input.doc.findingAnalysis = {
       scenarioId: "s_primary", scenarioName: "Primary", createdAt: 1234, answer: "Saved synthetic review.",
@@ -116,71 +116,69 @@ test("regression: saved findings resolve, reopen and delete with native and hist
     await settleNavigationNodes(page);
     await scenario(page).selectOption("s_primary");
     await page.getByRole("tab", { name: /^Findings\b/ }).click();
-    await page.getByLabel("Findings status").selectOption("all");
     await until(() => page.locator(".ps-finding-card").count().then(count => count === 4), "saved findings loaded");
     const before = (await saved()).doc;
+    const view = name => page.getByRole("group", { name: "Findings view" }).getByRole("button", { name: new RegExp(`^${name}`) });
+    const undo = page.getByRole("button", { name: /^Undo/ });
     for (const finding of input.doc.findings) {
       const current = card(finding.id);
-      await current.getByRole("button", { name: "Resolve", exact: true }).click();
-      await current.getByText("Resolved", { exact: true }).waitFor();
-      assert.equal((await saved()).doc.findings.find(item => item.id === finding.id).status, "Resolved");
-      await current.getByRole("button", { name: "Reopen", exact: true }).click();
-      assert.deepEqual((await saved()).doc, before, "Reopen changes only the chosen finding's review status");
+      assert.equal(await current.getByRole("button", { name: "Delete", exact: true }).count(), 0,
+        "A dismissed AI finding stays on record, so a rerun cannot bring it back as new");
+      await current.getByRole("button", { name: "Not an issue", exact: true }).click();
+      await current.getByRole("button", { name: "False positive", exact: true }).click();
+      await current.waitFor({ state: "detached" });
+      const item = (await saved()).doc.findings.find(item => item.id === finding.id);
+      assert.deepEqual([item.status, item.decision.outcome, item.decision.dismissal], ["Resolved", "not-an-issue", "false-positive"]);
+      await undo.click();
+      assert.deepEqual((await saved()).doc, before, "One Undo restores the exact record, including one without a diagram target");
     }
     const first = card("f_lifecycle_0");
-    await first.getByRole("button", { name: "Resolve", exact: true }).focus();
+    const accept = first.getByRole("button", { name: "Accept risk", exact: true });
+    await accept.focus();
     await page.keyboard.press("Enter");
-    await first.getByRole("button", { name: "Reopen", exact: true }).waitFor();
-    const resolved = (await saved()).doc;
-    assert.deepEqual(resolved, { ...before, findings: before.findings.map((item, index) =>
-      index === 0 ? { ...item, status: "Resolved" } : item) });
-    await page.getByRole("button", { name: /^Undo/ }).click();
+    const reason = first.getByLabel("Reason", { exact: true });
+    await until(() => reason.evaluate(control => control === document.activeElement), "the form takes keyboard focus");
+    await reason.fill("Lab only");
+    const save = first.getByRole("button", { name: "Save accepted risk", exact: true });
+    assert.equal(await save.isDisabled(), true, "A risk needs an owner");
+    await page.keyboard.press("Escape");
+    await until(() => accept.evaluate(control => control === document.activeElement), "Cancel returns to its own action");
+    assert.deepEqual((await saved()).doc, before);
+    await page.keyboard.press("Enter");
+    await reason.fill("Lab only");
+    await first.getByLabel("Risk owner", { exact: true }).fill("Dana");
+    await save.click();
+    await first.waitFor({ state: "detached" });
+    await until(() => card("f_lifecycle_1").getByRole("button", { name: /^Focus finding:/ })
+      .evaluate(control => control === document.activeElement), "a decision moves focus to the next finding");
+    assert.equal(await page.locator("#ps-inspector-tab-findings .ps-inspector-tab-count").textContent(), "3");
+    const decided = (await saved()).doc;
+    await undo.click();
     assert.deepEqual((await saved()).doc, before);
     await page.getByRole("button", { name: /^Redo/ }).click();
-    assert.deepEqual((await saved()).doc, resolved);
-
-    let confirmDeletion = false;
-    const dialogs = [], unexpectedDialogs = [];
-    page.removeAllListeners("dialog");
-    page.on("dialog", async dialog => {
-      if (dialog.type() !== "confirm" || !dialog.message().startsWith("Delete this finding?")) {
-        unexpectedDialogs.push(dialog.message());
-        await dialog.dismiss();
-        return;
-      }
-      dialogs.push(dialog.message());
-      await (confirmDeletion ? dialog.accept() : dialog.dismiss());
-    });
-    const beforeCancel = await saved();
-    await first.getByRole("button", { name: "Delete", exact: true }).click();
-    const cancelled = await saved();
-    assert.deepEqual(cancelled.doc, beforeCancel.doc);
-    assert.deepEqual(cancelled.past, beforeCancel.past, "Cancel adds no history");
-    confirmDeletion = true;
-    await first.getByRole("button", { name: "Delete", exact: true }).click();
+    assert.deepEqual((await saved()).doc, decided);
+    await view("Triaged").click();
+    assert.match(await first.innerText(), /Accept risk[\s\S]*Owner: Dana[\s\S]*Reason: Lab only/);
+    await first.getByRole("button", { name: "Reopen", exact: true }).click();
     await first.waitFor({ state: "detached" });
-    const deleted = (await saved()).doc;
-    assert.deepEqual(deleted, { ...resolved, findings: resolved.findings.slice(1) });
-    await until(() => card("f_lifecycle_1").getByRole("button", { name: /^Focus finding:/ })
-      .evaluate(control => control === control.ownerDocument.activeElement), "delete restores focus to the next finding");
-    assert.equal(await page.locator("#ps-inspector-tab-findings .ps-inspector-tab-count").textContent(), "3");
-    await page.getByRole("button", { name: /^Undo/ }).click();
-    assert.deepEqual((await saved()).doc, resolved, "Undo restores the complete deleted finding");
-    await page.getByRole("button", { name: /^Redo/ }).click();
-    assert.deepEqual((await saved()).doc, deleted);
+    await view("Needs triage").click();
+    await first.getByText(/The earlier decision was Accept risk/).waitFor();
+    await first.getByRole("button", { name: "Keep decision", exact: true }).click();
+    await first.waitFor({ state: "detached" });
+    const kept = (await saved()).doc;
+    const comparable = doc => doc.findings.map(({ decision, ...item }) => ({ ...item, decision: decision && { ...decision, decidedAt: 0 } }));
+    assert.deepEqual(comparable(kept), comparable(decided), "Keeping a decision restores it in full");
     const exported = await exportModel(page);
-    assert.deepEqual(exported.doc, deleted);
+    assert.deepEqual(exported.doc, kept);
     await upload(exported);
     await page.getByRole("tab", { name: /^Findings\b/ }).click();
     await until(() => page.locator(".ps-finding-card").count().then(count => count === 3), "findings reopen");
-    assert.deepEqual((await saved()).doc, deleted);
+    assert.deepEqual((await saved()).doc, kept);
     await page.reload();
     await page.getByRole("tab", { name: /^Findings\b/ }).click();
     await until(() => page.locator(".ps-finding-card").count().then(count => count === 3), "findings recover from autosave");
-    assert.deepEqual((await saved()).doc, deleted);
-    assert.equal(dialogs.length, 2);
-    assert.deepEqual(unexpectedDialogs, []);
-    observations.lifecycle = "Every reference kind, including missing/no references, supports Resolve/Reopen and confirmed Delete.";
+    assert.deepEqual((await saved()).doc, kept);
+    observations.lifecycle = "Every reference kind, including missing/no references, supports each decision, Reopen and Keep.";
     observations.persistence = "Exact model Undo/Redo, native Save/Open and autosave reload; no AI request.";
   });
 });
@@ -198,55 +196,46 @@ test("usability: finding lifecycle actions remain keyboard reachable in narrow a
     });
     await page.setViewportSize({ width: 320, height: 480 });
     await page.getByRole("tab", { name: /^Findings\b/ }).click();
-    await page.getByLabel("Findings status").selectOption("all");
     const last = page.locator('.ps-finding-card[data-finding-id="f_keyboard_2"]');
-    for (const name of ["Details", "Resolve", "Delete"]) {
+    await last.getByRole("button", { name: "Not an issue", exact: true }).click();
+    for (const name of ["Details", "Fix", "Accept risk", "Not an issue", "False positive", "Duplicate", "Out of scope", "Cancel"]) {
       const control = last.getByRole("button", { name, exact: true });
       await control.scrollIntoViewIfNeeded();
       const bounds = await control.boundingBox();
       assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 321, `${name} fits the narrow inspector`);
     }
-    await last.getByRole("button", { name: "Resolve", exact: true }).focus();
-    await page.keyboard.press("Enter");
-    const reopen = last.getByRole("button", { name: "Reopen", exact: true });
-    assert.equal(await reopen.evaluate(control => control === control.ownerDocument.activeElement), true);
-    await page.keyboard.press("Enter");
-    assert.equal(await last.getByRole("button", { name: "Resolve", exact: true }).isEnabled(), true);
+    await last.getByRole("button", { name: "Cancel", exact: true }).click();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
     await page.setViewportSize({ width: 1366, height: 900 });
     const popupEvent = context.waitForEvent("page");
     await page.getByRole("combobox", { name: "Inspector display", exact: true }).selectOption("window");
     const popup = await popupEvent;
     await popup.setViewportSize({ width: 320, height: 480 });
-    const confirmations = [], faults = [];
+    const faults = [];
     popup.on("pageerror", error => faults.push(error.message));
-    popup.on("dialog", async dialog => {
-      confirmations.push({ type: dialog.type(), message: dialog.message() });
-      await dialog.accept();
-    });
     for (let index = 0; index < 3; index++) {
       const row = popup.locator(`.ps-finding-card[data-finding-id="f_keyboard_${index}"]`);
-      await row.getByRole("button", { name: "Delete", exact: true }).focus();
+      await row.getByRole("button", { name: "Not an issue", exact: true }).focus();
+      await popup.keyboard.press("Enter");
+      await row.getByRole("button", { name: "Duplicate", exact: true }).focus();
       await popup.keyboard.press("Enter");
       await row.waitFor({ state: "detached" });
       const focus = index < 2
         ? popup.locator(`.ps-finding-card[data-finding-id="f_keyboard_${index + 1}"]`).getByRole("button", { name: "Details", exact: true })
         : popup.locator("[data-findings-results]");
-      await until(() => focus.evaluate(control => control === control.ownerDocument.activeElement), "stable focus after finding deletion");
+      await until(() => focus.evaluate(control => control === control.ownerDocument.activeElement), "stable focus after each decision");
     }
-    await popup.getByRole("heading", { name: "No matching findings", exact: true }).waitFor();
+    await popup.getByRole("heading", { name: "Nothing left to triage", exact: true }).waitFor();
     assert.equal(await popup.locator(".ps-finding-card").count(), 0);
-    assert.equal(confirmations.length, 3);
-    assert.ok(confirmations.every(dialog => dialog.type === "confirm" && dialog.message.startsWith("Delete this finding?")));
     assert.deepEqual(faults, []);
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).doc, autosaveKey);
-    assert.deepEqual(saved.findings, []);
+    assert.ok(saved.findings.every(finding => finding.decision.dismissal === "duplicate"));
     assert.equal(saved.nodes.length, input.doc.nodes.length, "Finding actions never delete diagram targets");
     await popup.close();
     await page.getByRole("button", { name: /^Undo/ }).click();
     await until(() => page.locator(".ps-finding-card").count().then(count => count === 1), "Undo restores the last finding after docking");
-    observations.accessibility = "320px controls, keyboard resolve/reopen/delete, popup-owned confirmation and deterministic empty-list focus.";
+    observations.accessibility = "320px controls, keyboard-only decisions in a popup and deterministic empty-list focus.";
   });
 });
 
@@ -270,34 +259,36 @@ test("regression: exact review target and Back retain the originating context", 
     await page.locator('button[aria-controls="ps-command-menu-filter"]').click();
     await page.getByLabel("Search", { exact: true }).fill("Archive");
     await page.getByRole("button", { name: "Apply", exact: true }).click();
-    await page.getByRole("tab", { name: /^Issues\b/ }).click();
-    const panel = page.locator("#ps-inspector-panel-issues");
-    await panel.getByPlaceholder("Search issues…").fill("Review");
-    await panel.getByRole("tab", { name: /^Active/ }).click();
-    const row = panel.locator(".ps-allissues-row").filter({ hasText: "Exact navigation origin" });
+    await page.getByRole("tab", { name: /^Findings\b/ }).click();
+    const panel = page.locator("#ps-inspector-panel-findings");
+    await panel.getByLabel("Search findings", { exact: true }).fill("Review");
+    const row = panel.locator('.ps-finding-card[data-finding-id="i_review_0"]');
     await row.getByRole("button", { name: "Details", exact: true }).click();
-    await row.getByPlaceholder("Reply…").fill("Unsent source reply");
-    const origin = row.locator(".ps-allissues-rowhead");
+    await panel.locator('[data-finding-editor="i_review_0"]').getByPlaceholder("Reply…").fill("Unsent source reply");
+    await page.getByRole("button", { name: "Back to Findings", exact: true }).click();
+    const origin = row.locator(".ps-finding-card-main");
     await origin.scrollIntoViewIfNeeded();
     await origin.focus();
-    const scrollBefore = await page.locator("#ps-inspector-panel").evaluate(element => element.scrollTop);
+    const scrollBefore = await panel.locator(".ps-findings").evaluate(element => element.scrollTop);
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     const before = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), autosaveKey);
     await origin.click();
     await until(() => node(page, "n_client").getAttribute("class").then(value => /\bselected\b/.test(value)),
       "the exact target ID, not its identically named twin");
     assert.equal(await scenario(page).inputValue(), "s_primary");
-    await page.getByRole("button", { name: "Back to Issues", exact: true }).click();
+    assert.equal(await panel.isVisible(), true);
+    assert.equal(await page.locator(".ps-review-return").count(), 0);
+    await node(page, "n_client").locator(".ps-node-title").click();
+    await page.getByRole("button", { name: "Back to Findings", exact: true }).click();
     await until(() => origin.evaluate(element => element === element.ownerDocument.activeElement),
       "Back restores the originating control");
     assert.equal(await scenario(page).inputValue(), "s_archive");
     assert.match(await node(page, "n_archive").getAttribute("class"), /\bselected\b/);
     assert.match(await node(page, "n_api").getAttribute("class"), /\bselected\b/, "Back restores the additional selection too");
-    assert.equal(await panel.getByPlaceholder("Search issues…").inputValue(), "Review");
-    assert.equal(await panel.getByRole("tab", { name: /^Active/ }).getAttribute("aria-selected"), "true");
-    assert.equal(await row.getByPlaceholder("Reply…").inputValue(), "Unsent source reply");
+    assert.equal(await panel.getByLabel("Search findings", { exact: true }).inputValue(), "Review");
+    assert.equal(await panel.locator('[data-finding-editor="i_review_0"]').getByPlaceholder("Reply…").inputValue(), "Unsent source reply");
     assert.equal(await page.locator(".react-flow__node-process").count(), 2, "The original diagram filter is restored");
-    assert.ok(Math.abs(await page.locator("#ps-inspector-panel").evaluate(element => element.scrollTop) - scrollBefore) <= 2,
+    assert.ok(Math.abs(await panel.locator(".ps-findings").evaluate(element => element.scrollTop) - scrollBefore) <= 2,
       "Back restores reading position");
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     const after = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), autosaveKey);
@@ -306,7 +297,7 @@ test("regression: exact review target and Back retain the originating context", 
     assert.deepEqual(after.future, before.future, "Navigation does not discard Redo entries");
     assert.deepEqual(after.view, before.view, "Scenario and diagram filters return unchanged");
     observations.exactTarget = "n_client, not the identically named n_api";
-    observations.restored = "Issues, Archive scenario/selection, filter, unsent reply, scroll and originating control";
+    observations.restored = "Findings, Archive scenario/selection, filter, unsent reply, scroll and originating control";
   });
 });
 
@@ -390,7 +381,7 @@ test("usability: exact review double-clicks, popup focus, dismiss and compact re
     await page.setViewportSize({ width: 1366, height: 900 });
     await page.getByRole("tab", { name: /^Changes\b/ }).click();
     await origin.dblclick();
-    await page.getByRole("tab", { name: /^Comments\b/ }).click();
+    await page.getByRole("tab", { name: /^Review Comment\b/ }).click();
     assert.equal(await page.locator(".ps-review-return").count(), 0, "A manual view change ends the explicit journey");
     await page.getByRole("tab", { name: /^Changes\b/ }).click();
     await origin.dblclick();
@@ -421,12 +412,12 @@ test("regression: exact review sources retain drafts and fail honestly after rem
     await load();
     await settleNavigationNodes(page);
     await scenario(page).selectOption("s_archive");
-    await page.getByRole("tab", { name: /^Comments\b/ }).click();
+    await page.getByRole("tab", { name: /^Review Comment\b/ }).click();
     const comment = page.locator('[data-review-kind="comment"][data-review-id="c_origin"]');
     await comment.getByRole("button", { name: "Details", exact: true }).click();
     await comment.getByPlaceholder("Reply…").fill("Unsent comment reply");
     await comment.locator(".ps-allissues-rowhead").click();
-    await page.getByRole("button", { name: "Back to Comments", exact: true }).click();
+    await page.getByRole("button", { name: "Back to Review Comment", exact: true }).click();
     await until(() => comment.locator(".ps-allissues-rowhead").evaluate(element => element === element.ownerDocument.activeElement),
       "Exact comment control restored");
     assert.equal(await comment.getByPlaceholder("Reply…").inputValue(), "Unsent comment reply");
@@ -441,33 +432,35 @@ test("regression: exact review sources retain drafts and fail honestly after rem
     await until(() => deviation.getByRole("button", { name: "View target", exact: true })
       .evaluate(element => element === element.ownerDocument.activeElement), "Exact deviation control restored");
     assert.equal(await draft.getByLabel(/^Explanation/).inputValue(), "Unsent deviation explanation");
-    await page.getByRole("tab", { name: /^Issues\b/ }).click();
-    await page.locator("#ps-inspector-panel-issues").getByRole("tab", { name: /^Active/ }).click();
-    const originIssue = page.locator('#ps-inspector-panel-issues [data-review-id="i_origin"]');
-    await originIssue.getByRole("button", { name: "Details", exact: true }).click();
-    await originIssue.getByPlaceholder("Reply…").fill("Keep this draft when the issue is resolved elsewhere");
-    await originIssue.locator(".ps-allissues-rowhead").click();
-    await page.locator('#ps-inspector-panel-properties [data-review-id="i_origin"]').getByRole("button", { name: "Resolve", exact: true }).click();
-    await page.getByRole("button", { name: "Back to Issues", exact: true }).click();
-    await until(() => originIssue.locator(".ps-allissues-rowhead").evaluate(control => control === control.ownerDocument.activeElement),
-      "Back reveals its exact source despite the changed status, without clearing the filter");
-    assert.equal(await originIssue.getByPlaceholder("Reply…").inputValue(), "Keep this draft when the issue is resolved elsewhere");
-    assert.equal(await page.locator("#ps-inspector-panel-issues").getByRole("tab", { name: /^Active/ }).getAttribute("aria-selected"), "true");
-    await originIssue.locator(".ps-allissues-rowhead").click();
+    await page.getByRole("tab", { name: /^Findings\b/ }).click();
+    const findings = page.locator("#ps-inspector-panel-findings");
+    const findingRow = id => findings.locator(`.ps-finding-card[data-finding-id="${id}"]`);
+    const detail = findings.locator("[data-finding-detail]");
+    await findingRow("i_origin").getByRole("button", { name: "Details", exact: true }).click();
+    const editor = findings.locator('[data-finding-editor="i_origin"]');
+    await editor.getByPlaceholder("Reply…").fill("Keep this draft while the target is open");
+    await detail.getByRole("button", { name: /^View affected element:/ }).click();
+    await node(page, "n_client").locator(".ps-node-title").click();
+    await page.locator('#ps-inspector-panel-properties [data-finding-id="i_origin"]')
+      .getByRole("button", { name: "Review finding", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Back to finding", exact: true }).click();
+    assert.equal(await editor.getByPlaceholder("Reply…").inputValue(), "Keep this draft while the target is open");
     await page.evaluate(() => {
       const original = window.confirm;
-      window.confirm = message => message === "Delete this issue and its replies?" ? true : original(message);
+      window.confirm = message => message === "Delete this finding and its replies?" ? true : original(message);
     });
-    await page.locator('#ps-inspector-panel-properties [data-review-id="i_origin"]').getByRole("button", { name: "Delete", exact: true }).click();
-    await page.getByRole("button", { name: "Back to Issues", exact: true }).click();
+    await detail.getByRole("button", { name: "Delete", exact: true }).click();
+    await until(() => detail.getAttribute("data-finding-id").then(id => id === "i_twin"), "Delete moves on to the next finding");
+    assert.equal(await findingRow("i_origin").count(), 0);
+    await detail.getByRole("button", { name: /^View affected element:/ }).click();
+    await node(page, "n_client").locator(".ps-node-title").click();
+    await node(page, "n_client").focus();
+    await page.keyboard.press("Delete");
+    await until(() => node(page, "n_client").count().then(count => count === 0), "the finding's own target was removed");
+    await page.getByRole("button", { name: "Back to finding", exact: true }).click();
     await page.getByRole("status").filter({ hasText: "The original review record is no longer available" }).waitFor();
-    assert.equal(await page.locator('#ps-inspector-panel-issues [data-review-id="i_origin"]').count(), 0);
-    await until(() => page.locator("#ps-inspector-tab-issues").evaluate(element => element === element.ownerDocument.activeElement),
-      "Unavailable origin falls back to its view, never the identically named record");
-    await page.locator('#ps-inspector-panel-issues [data-review-id="i_twin"] .ps-allissues-rowhead').click();
-    await page.getByRole("button", { name: "Back to Issues", exact: true }).waitFor();
     await load();
-    await page.locator('#ps-inspector-panel-issues [data-review-id="i_origin"]').waitFor({ state: "attached" });
+    await findingRow("i_origin").waitFor({ state: "attached" });
     assert.equal(await page.locator(".ps-review-return").count(), 0, "Open clears old document-bound navigation even when IDs are reused");
   });
 });
@@ -1664,12 +1657,12 @@ test("usability: all inspector tabs share one persistent docked, floating and po
     });
     await until(() => page.evaluate(key => Boolean(localStorage.getItem(key)), autosaveKey), "inspector fixture autosaved");
     const before = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), autosaveKey);
-    await page.getByRole("tab", { name: /^Comments\b/ }).click();
+    await page.getByRole("tab", { name: /^Review Comment\b/ }).click();
     await page.getByRole("button", { name: "Details", exact: true }).click();
     await page.getByPlaceholder("Reply…", { exact: true }).fill("Unsent reply survives");
 
     for (const [tab, id] of [
-      ["Properties", "properties"], ["Edges", "edges"], ["Issues", "issues"], ["Comments", "comments"],
+      ["Properties", "properties"], ["Edges", "edges"], ["Review Comment", "comments"],
       ["Deviations", "deviations"], ["Changes", "changes"], ["Data", "data"], ["Work", "work"], ["Findings", "findings"], ["AI Assistant", "assistant"],
     ]) {
       await page.getByRole("tab", { name: new RegExp(`^${tab}\\b`) }).click();
@@ -1728,7 +1721,7 @@ test("usability: all inspector tabs share one persistent docked, floating and po
       assert.equal(await page.getByRole("combobox", { name: "Inspector display", exact: true }).inputValue(), "docked");
       assert.equal(await page.locator(panelId).getAttribute("data-surface-identity"), "same-mounted-panel");
     }
-    await page.getByRole("tab", { name: /^Comments\b/ }).click();
+    await page.getByRole("tab", { name: /^Review Comment\b/ }).click();
     assert.equal(await page.getByPlaceholder("Reply…", { exact: true }).inputValue(), "Edited in popup");
     await page.getByRole("button", { name: "Close inspector", exact: true }).click();
     await page.getByRole("button", { name: "Open inspector", exact: true }).click();
@@ -2040,24 +2033,35 @@ test("regression: Analyze retains unavailable evidence through UI, native files,
       });
       await page.getByLabel("Document status").getByText(name, { exact: true }).waitFor();
     };
-    const openIssues = () => page.getByRole("tab", { name: /^Issues/ }).click();
+    const openTriaged = async () => {
+      await page.getByRole("tab", { name: /^Findings\b/ }).click();
+      await page.locator("#ps-inspector-panel-findings").getByRole("button", { name: /^Triaged/ }).click();
+    };
     const runAnalyze = async () => {
       await page.locator('button[aria-controls="ps-command-menu-review"]').click();
       await page.getByRole("menuitem", { name: "Analyze", exact: true }).click();
     };
-    const panel = page.locator(".ps-allissues");
-    const retained = panel.locator(".ps-allissues-row").filter({ hasText: "Saved i_unavailable" });
+    const panel = page.locator("#ps-inspector-panel-findings");
+    const retained = panel.locator('.ps-finding-card[data-finding-id="i_unavailable"]');
     await upload(input, "unavailable-findings.tma");
     await runAnalyze();
     await panel.getByRole("status").filter({ hasText: "2 not re-evaluated" }).waitFor();
+    await openTriaged();
     assert.match(await retained.innerText(), /Resolved[\s\S]*Not re-evaluated: rule unavailable/i);
-    assert.equal(await retained.getByRole("link", { name: /Resolution guidance/ }).getAttribute("href"),
-      "https://example.invalid/remediation");
     await retained.getByRole("button", { name: "Details", exact: true }).press("Enter");
-    await retained.getByText("Saved review decision.", { exact: true }).waitFor();
-    assert.match(await retained.innerText(), /Coverage is incomplete/);
+    await panel.getByText("Evidence and source", { exact: true }).click();
+    assert.equal(await panel.locator("[data-finding-detail]").getByRole("link", { name: /Resolution guidance/ }).getAttribute("href"),
+      "https://example.invalid/remediation");
+    await panel.getByText("Saved review decision.", { exact: true }).waitFor();
+    assert.match(await panel.locator('[data-finding-editor="i_unavailable"]').innerText(), /Coverage is incomplete/);
+    await page.getByRole("button", { name: "Back to Findings", exact: true }).click();
+    let matches = 0;
     await panel.getByRole("searchbox").fill("not re-evaluated");
-    assert.equal(await panel.locator(".ps-allissues-row").count(), 2);
+    for (const view of ["Needs triage", "Triaged"]) {
+      await panel.getByRole("button", { name: new RegExp(`^${view}`) }).click();
+      matches += await panel.locator(".ps-finding-card").count();
+    }
+    assert.equal(matches, 2);
     await panel.getByRole("searchbox").fill("");
     const saved = await exportModel(page);
     for (const [id, reason] of [["i_unavailable", "rule-unavailable"], ["i_policy", "policy-unavailable"]]) {
@@ -2068,17 +2072,17 @@ test("regression: Analyze retains unavailable evidence through UI, native files,
     assert.deepEqual(saved.doc.issues.find(issue => issue.id === "i_manual"),
       JSON.parse(JSON.stringify(input.doc.issues.find(issue => issue.id === "i_manual"))));
     await page.getByRole("button", { name: "Undo", exact: true }).click();
-    await openIssues();
+    await openTriaged();
     assert.equal(await panel.locator(".ps-issue-evaluation").count(), 0);
     assert.equal((await exportModel(page)).doc.issues.some(issue => issue.id === "i_clear"), true);
     await page.getByRole("button", { name: "Redo", exact: true }).click();
-    await openIssues();
+    await openTriaged();
     assert.deepEqual((await exportModel(page)).doc.issues, saved.doc.issues);
     await upload(saved, "reopened-findings.tma");
     await page.waitForFunction(key => JSON.parse(localStorage.getItem(key) ?? "null")?.doc.issues
       ?.find(issue => issue.id === "i_unavailable")?.notEvaluatedReason === "rule-unavailable", autosaveKey);
     await page.reload();
-    await openIssues();
+    await openTriaged();
     await retained.locator(".ps-issue-evaluation").waitFor();
     assert.deepEqual((await exportModel(page)).doc.issues, saved.doc.issues);
     await page.locator('button[aria-controls="ps-command-menu-export"]').click();
@@ -2093,7 +2097,7 @@ test("regression: Analyze retains unavailable evidence through UI, native files,
     await page.setViewportSize({ width: 1366, height: 900 });
     await page.locator('.ps-edge-label[data-edge-id="e_request"] .ps-edge-num').click();
     await page.getByRole("tab", { name: /^Properties/ }).click();
-    await page.locator(".ps-target-issues .ps-allissues-row").filter({ hasText: "Saved i_unavailable" })
+    await page.locator(".ps-target-findings .ps-allissues-row").filter({ hasText: "Saved i_unavailable" })
       .getByText("Not re-evaluated: rule unavailable", { exact: true }).waitFor();
   });
 });
@@ -2590,7 +2594,7 @@ test("usability: File menu keyboard navigation and focus return", async () => {
     await page.keyboard.press("Enter");
     const designer = page.locator(".ps-assistant .ps-assistant-design");
     await designer.waitFor();
-    assert.equal(await page.locator(".ps-assistant").getByRole("tab", { name: "Design with AI", exact: true }).getAttribute("aria-selected"), "true",
+    assert.equal(await page.locator(".ps-assistant").getByRole("button", { name: "Design with AI", exact: true }).getAttribute("aria-pressed"), "true",
       "Keyboard activation opens the Design with AI tab");
     assert.equal(await trigger.getAttribute("aria-expanded"), "false");
     await trigger.focus();
@@ -2737,11 +2741,11 @@ test("usability: inspector keyboard tabs, pinning, and keyboard resizing", async
     assert.equal(await edges.getAttribute("aria-selected"), "true");
     await node(page, "n_api").click();
     assert.equal(await edges.getAttribute("aria-selected"), "true", "Edges intentionally keeps its context on selection");
-    const issues = page.getByRole("tab", { name: /^Issues/ });
-    await issues.click();
+    const comments = page.getByRole("tab", { name: /^Review Comment\b/ });
+    await comments.click();
     await page.getByRole("button", { name: "Pin inspector tab", exact: true }).click();
     await node(page, "n_client").click();
-    assert.equal(await issues.getAttribute("aria-selected"), "true");
+    assert.equal(await comments.getAttribute("aria-selected"), "true");
     await page.getByRole("button", { name: "Unpin inspector tab", exact: true }).click();
     await node(page, "n_api").click();
     await until(() => properties.getAttribute("aria-selected").then(value => value === "true"), "unpinned selection follows Properties");

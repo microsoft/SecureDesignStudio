@@ -136,17 +136,18 @@ async function run(exercise, { designer = false, greenfield = false, respond, st
     await until(() => page.locator(".react-flow__edge").count().then(count => count === 2), "imported fixture");
     await page.getByRole("tab", { name: "AI Assistant", exact: true }).click();
     const findingsBadge = page.locator("#ps-inspector-tab-findings .ps-inspector-tab-count");
-    const savedCount = (initial ?? fixture()).doc.issues.length + (initial ?? fixture()).doc.deviations.length;
-    assert.equal(await findingsBadge.textContent(), String(savedCount), "Findings includes existing saved records before AI");
+    const savedCount = (initial ?? fixture()).doc.issues.filter(issue => issue.status === "Active").length;
+    assert.equal(await findingsBadge.textContent(), String(savedCount), "Findings counts existing records that still need triage");
     await page.getByRole("button", { name: "Pin inspector tab", exact: true }).click();
     await page.getByRole("button", { name: "Analyze model", exact: true }).click();
     await until(() => aiCards(page).count().then(count => count === findings.length), "synthetic findings");
     assert.equal(await findingsBadge.textContent(), String(findings.length + savedCount),
-      "Findings badge counts distinct real records from all sources");
+      "Findings badge counts distinct untriaged records from all sources");
     assert.equal(requests.length, 1);
     assert.equal(requests[0].mode, "analyze");
     assert.equal(requests[0].context.scenario.id, "s_primary");
-    await page.getByRole("button", { name: `Review findings (${findings.length})`, exact: true }).click();
+    await page.getByRole("tabpanel", { name: /^Review Comment\b/ }).waitFor();
+    await page.getByRole("tab", { name: /^Findings\b/ }).click();
     await exercise({ page, requests, planRequests, importModel });
     assert.deepEqual(faults, [], "No external traffic, runtime errors or dialogs");
   } catch (error) {
@@ -323,15 +324,17 @@ test("production review: popup retains results and exports all issues despite ma
     await until(() => child.locator(".ps-assistant-popup-shell").getAttribute("class").then(value => value.includes("ps-theme-dark")),
       "Popup theme follows the main app");
     await page.getByRole("button", { name: "Review", exact: true }).click();
-    await page.getByRole("menuitem", { name: /^Issues/ }).click();
-    await child.getByRole("tab", { name: /^Resolved \(/ }).click();
+    await page.getByRole("menuitem", { name: "Findings", exact: true }).click();
+    await child.getByRole("button", { name: /^Triaged/ }).click();
     const workbook = await readWorkbookDownload(child);
-    assert.equal(workbook["AI findings"].length, findings.length + 1, "Unaccepted findings are included");
-    assert.equal(workbook.Issues.length, 3, "The status filter does not omit the active issue");
+    assert.equal(workbook["AI findings"].length, findings.length + 1, "Untriaged findings are included");
+    assert.equal(workbook.Issues.length, 3, "The view does not omit the untriaged finding");
     assert.equal(workbook.Issues[1][5], "=1+2", "Formula-looking issue titles remain text");
     assert.equal(workbook["Issue replies"][1][3], "+Untrusted spreadsheet text");
     await child.close();
     await page.getByRole("tab", { name: /^Findings\b/ }).click();
+    await page.locator("#ps-inspector-panel-findings").getByRole("button", { name: /^Needs triage/ }).click();
+    await placeFindingAtTop(page);
     const dockedWorkbook = await readWorkbookDownload(page);
     assert.deepEqual(dockedWorkbook.Issues, workbook.Issues, "Export works from either document");
     await page.locator("#ps-inspector-panel-findings .ps-findings").waitFor();
@@ -346,7 +349,7 @@ test("production review: popup retains results and exports all issues despite ma
 test("production review: blocked popup falls back to floating and chat draft/caret survive presentation changes", async () => {
   await run(async ({ page, requests }) => {
     await openAssistant(page);
-    await page.locator(".ps-assistant").getByRole("tab", { name: "Chat", exact: true }).click();
+    await page.locator(".ps-assistant").getByRole("button", { name: "Chat", exact: true }).click();
     const input = page.getByRole("textbox", { name: "Ask about this model", exact: true });
     await input.fill("Keep this draft and reading place");
     await input.evaluate(element => element.setSelectionRange(5, 15));
@@ -418,6 +421,7 @@ test("production review: pending analysis survives undocking but a replacement m
     await reply(pending[0].route, { answer: "Snapshot response", references: [flow], findings });
     await until(() => aiCards(child).count().then(count => count === findings.length), "analysis completed in popup");
     assert.equal(requests.length, 1);
+    await openAssistant(child);
     await child.getByRole("button", { name: "Analyze model", exact: true }).click();
     await until(() => pending.length === 2, "second held review request");
     await importModel(modelFixture());
@@ -436,7 +440,7 @@ const PLANNED_NODE_TYPES = ["nt_browser", "PowerPages", "CopilotStudio", "Datave
 
 const scenario = page => page.getByRole("combobox", { name: "Scenario", exact: true });
 
-test("production: Create work item transfers full finding context and severity as one pending undoable snapshot", async () => {
+test("production: Fix transfers full finding context and severity as one accepted, undoable work item", async () => {
   const severities = ["critical", "high", "medium", "low"];
   const input = fixture();
   input.doc.nodeTypes[0].definition.aiDesignGuidance = {
@@ -449,28 +453,28 @@ test("production: Create work item transfers full finding context and severity a
     for (const [index, title] of ["Node finding", "Flow finding", "Boundary finding", "Available reference finding"].entries()) {
       if (index === 0) await page.setViewportSize({ width: 320, height: 720 });
       const card = await openFinding(page, title);
-      await card.getByText("Work item actions", { exact: true }).click();
       const workItemType = index % 2 === 0 ? "Bug" : "Task";
-      const weaknessType = index === 1 ? "" : `Finding weakness ${index + 1}`;
-      await card.getByLabel("Work item type", { exact: true }).selectOption(workItemType);
-      await card.getByLabel("Weakness Type", { exact: true }).fill(weaknessType);
+      await card.getByRole("button", { name: "Fix", exact: true }).click();
+      const create = card.getByRole("button", { name: `Create ${workItemType}`, exact: true });
       if (index === 0) {
-        for (const label of ["Work item type", "Weakness Type"]) {
-          const control = card.getByLabel(label, { exact: true });
+        for (const control of [card.locator(".ps-finding-decision select"), create]) {
           await control.scrollIntoViewIfNeeded();
           const bounds = await control.boundingBox();
-          assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 321, "Finding classification controls fit 320px");
+          assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 321, "Fix controls fit 320px");
         }
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
       }
-      await card.getByRole("button", { name: "Create work item", exact: true }).click();
+      await create.click();
+      assert.equal(await page.getByRole("tab", { name: /^Findings\b/ }).getAttribute("aria-selected"), "true", "Fix stays in the queue");
+      await page.getByRole("tab", { name: /^Work\b/ }).click();
       const work = page.locator("#ps-inspector-panel-work").getByRole("region", { name: `Work item ${index + 1}`, exact: true });
       assert.equal(await work.getByLabel("Name", { exact: true }).inputValue(), title);
       assert.equal(await work.getByLabel("Work item type", { exact: true }).inputValue(), workItemType);
-      assert.equal(await work.getByLabel("Weakness Type", { exact: true }).inputValue(), weaknessType);
+      assert.equal(await work.getByLabel("Weakness Type", { exact: true }).inputValue(), "");
+      await work.getByRole("button", { name: title, exact: true }).waitFor();
       assert.equal(await work.getByLabel("Severity", { exact: true }).inputValue(),
         ["1 - Critical", "2 - High", "3 - Medium", "4 - Low"][index]);
-      assert.equal(await work.getByLabel("Submission decision").inputValue(), "pending");
+      assert.equal(await work.getByLabel("Submission decision").inputValue(), "accepted");
       assert.equal(await work.getByLabel("Link", { exact: true }).inputValue(), "");
       const description = await work.getByLabel("Description", { exact: true }).inputValue();
       const source = findings[index];
@@ -511,9 +515,17 @@ test("production: Create work item transfers full finding context and severity a
     await last.getByLabel("Description", { exact: true }).fill("User-owned work description");
     await last.getByLabel("Work item type", { exact: true }).selectOption("Bug");
     await last.getByLabel("Weakness Type", { exact: true }).fill("User-owned weakness");
-    await openAssistant(page);
-    await page.getByRole("button", { name: "Analyze model", exact: true }).click();
-    await until(() => aiCards(page).count().then(count => count === findings.length), "analysis rerun");
+    const analyzeScenario = async id => {
+      const previous = (await savedState(page)).doc.findingAnalysis.id;
+      await scenario(page).selectOption(id);
+      await openAssistant(page);
+      await page.getByRole("button", { name: "Analyze model", exact: true }).click();
+      await until(async () => (await savedState(page)).doc.findingAnalysis.id !== previous, `${id} analysis rerun`);
+    };
+    await analyzeScenario("s_primary");
+    assert.equal(await aiCards(page).count(), findings.length - 4, "Findings already marked Fix do not return for triage");
+    await analyzeScenario("s_archive");
+    assert.equal(await aiCards(page).count(), findings.length - 4 + findings.length, "Reviewing another scenario keeps the first one's findings");
     assert.equal((await savedState(page)).doc.workItems[3].description, "User-owned work description");
     assert.equal((await savedState(page)).doc.workItems[3].workItemType, "Bug");
     assert.equal((await savedState(page)).doc.workItems[3].weaknessType, "User-owned weakness");
@@ -525,151 +537,170 @@ test("production: Create work item transfers full finding context and severity a
   });
 });
 
-test("production: analysis snapshot prioritizes every open action and restores the exact finding journey", async () => {
+test("production: Review Comment hosts analysis and discussion; its triage link opens Findings and supports Back", async () => {
   const review = ["medium", "high", "low", "high", "critical", "high", "high", "high", "high"].map((severity, i) => ({
     ...findings[0], id: `action-${i}`, title: `Concern ${i}`, severity, recommendation: `Verify control ${i}.`,
   }));
   const notes = { openQuestions: ["Who approves access?"], coverageNotes: ["Only supplied flows were reviewed."] };
   await run(async ({ page, requests }) => {
     await openAssistant(page);
-    const pane = page.locator(".ps-assistant");
-    const snapshot = pane.locator(".ps-assistant-analysis-summary");
+    const pane = page.locator("#ps-inspector-panel-assistant");
+    const results = page.locator("#ps-inspector-panel-findings");
+    const reviewComment = page.getByRole("tabpanel", { name: /^Review Comment\b/ });
+    const snapshot = reviewComment.locator('[data-output="analysis"]');
     const analyze = pane.getByRole("button", { name: "Analyze model", exact: true });
     await analyze.click();
+    await reviewComment.waitFor();
+    assert.equal(await results.locator("[data-output]").count(), 0);
+    assert.equal(await page.getByRole("tab", { name: /^Comments\b/ }).count(), 0, "Reuse rather than duplicate the comments tab");
+    await reviewComment.getByText("Retain this discussion.", { exact: true }).waitFor();
+    await reviewComment.getByRole("button", { name: "Details", exact: true }).click();
+    const draft = reviewComment.getByPlaceholder("Reply…");
+    await draft.fill("Unsaved reviewer reply");
     await snapshot.getByText(notes.openQuestions[0]).waitFor();
-    assert.equal(await snapshot.getByText(notes.coverageNotes[0]).isVisible(), false);
-    assert.doesNotMatch(await snapshot.textContent(), /Original AI response|Synthetic narrative/);
+    await snapshot.getByText(notes.coverageNotes[0]).waitFor();
+    await snapshot.getByText("Synthetic narrative", { exact: true }).waitFor();
     assert.match(await snapshot.innerText(), /Partial review/);
     assert.match(await snapshot.innerText(), /2 nodes · 2 flows/);
-    const actions = snapshot.getByRole("button", { name: /^View finding:/ });
+    const triage = snapshot.getByRole("button", { name: /Triage this scenario/ });
+    await triage.click();
+    await results.waitFor();
+    assert.equal(await results.getByLabel("Findings scope").inputValue(), "scenario:s_primary");
+    assert.equal(await results.getByLabel("Findings source").inputValue(), "ai");
+    const actions = results.locator(".ps-finding-card-main");
     const actionNames = () => actions.evaluateAll(items => items.map(item => item.getAttribute("aria-label")));
-    const expected = [4, 1, 3, 5, 6, 7, 8, 0, 2].map(i => `View finding: Concern ${i}`);
-    assert.deepEqual(await actionNames(), expected.slice(0, 7));
-    const summary = snapshot.locator(":scope > summary");
-    await summary.click();
-    assert.match(await summary.innerText(), /6 High/);
-    assert.match(await summary.innerText(), /Concern 4/);
-    assert.equal(await actions.count(), 0);
-    await summary.press("Enter");
-    await snapshot.getByRole("button", { name: /Medium · 1 action/ }).press("Enter");
-    assert.deepEqual(await actionNames(), expected.slice(0, 8));
-    await snapshot.getByRole("button", { name: "Show all actions" }).press("Enter");
+    const expected = [4, 1, 3, 5, 6, 7, 8, 0, 2].map(i => `Focus finding: Concern ${i}`);
     assert.deepEqual(await actionNames(), expected);
-    assert.equal(await snapshot.getByRole("button", { name: "Collapse Medium and Low" })
-      .evaluate(button => button === document.activeElement), true);
-    const low = actions.last();
-    await low.scrollIntoViewIfNeeded();
-    await low.focus();
-    const top = await pane.evaluate(root => root.scrollTop);
+    await page.getByRole("button", { name: "Back to Review Comment", exact: true }).click();
+    await until(() => triage.evaluate(button => button === button.ownerDocument.activeElement), "Return to the exact output");
+    assert.equal(await draft.inputValue(), "Unsaved reviewer reply");
+    await triage.click();
+    const low = finding(page, "Concern 2").getByRole("button", { name: "Details", exact: true });
     await low.press("Enter");
     const detail = commonDetail(page);
     await detail.getByRole("heading", { name: "Concern 2", exact: true }).waitFor();
-    const back = page.getByRole("button", { name: "Back to AI Assistant", exact: true });
-    await back.click();
+    await page.getByRole("button", { name: "Back to Findings", exact: true }).click();
     await until(() => low.evaluate(button => button === document.activeElement), "keyboard focus returned to the same action");
-    assert.ok(Math.abs(await pane.evaluate(root => root.scrollTop) - top) <= 2);
-    assert.deepEqual(await actionNames(), expected);
-    await actions.first().click();
-    await detail.getByRole("button", { name: "Resolve", exact: true }).click();
-    await back.click();
-    assert.match(await summary.innerText(), /Concern 1/);
-    assert.doesNotMatch(await summary.innerText(), /Critical/);
-    await pane.getByRole("button", { name: "Review findings (9)" }).click();
-    await page.getByLabel("Findings status").selectOption("all");
-    await (await openFinding(page, "Concern 4")).getByRole("button", { name: "Reopen", exact: true }).click();
     await openAssistant(page);
-    assert.match(await summary.innerText(), /Concern 4/);
-    await snapshot.getByText(/Good to know/).click();
-    await snapshot.getByText(notes.coverageNotes[0]).waitFor();
+    assert.doesNotMatch(await pane.innerText(), /Synthetic narrative|Concern \d|Analysis snapshot|Recommended actions|Partial review/);
+    assert.equal(await pane.locator("[data-output], .ps-wizard, .ps-finding-card, .ps-assistant-message").count(), 0);
     await page.setViewportSize({ width: 320, height: 480 });
-    await low.scrollIntoViewIfNeeded();
     assert.ok(await pane.evaluate(root => root.scrollWidth <= root.clientWidth + 1));
     assert.equal(requests.length, 1);
     await analyze.click();
-    await snapshot.getByText("No open AI findings").waitFor();
+    await snapshot.getByText(notes.openQuestions[0]).waitFor();
     assert.equal(await actions.count(), 0);
-    assert.equal(await snapshot.getByText(notes.openQuestions[0]).isVisible(), true);
     assert.doesNotMatch(await snapshot.textContent(), /Partial review/);
     assert.equal(requests.length, 2);
-  }, { designer: true, respond: ({ route, index }) => reply(route, {
+  }, { designer: true, initial: { ...fixture(), doc: { ...fixture().doc, comments: [{
+    id: "c_analysis", scenarioId: "s_primary", targetKind: "node", targetId: api.id, text: "Retain this discussion.",
+    status: "Active", createdAt: 1, replies: [],
+  }] } }, respond: ({ route, index }) => reply(route, {
     answer: "Synthetic narrative", references: [], ...notes, findings: index ? [] : review, findingsTruncated: !index,
   }) });
 });
 
-test("production: saved finding lifecycle preserves copies, reanalysis history and standalone recovery", async () => {
+test("production: generated requirements open in Review Comment and stay out of the triage queue", async () => {
+  const handoff = { answer: "Review contract for Primary.", requirements: [{
+    id: "SR-1", title: "Classify case data", category: "Data protection", priority: "must",
+    statement: "Classify each case field.", rationale: "Each field needs an owner.",
+    acceptanceCriteria: ["All fields have a classification."], verification: ["Review the data inventory."], references: [api],
+  }], assumptions: [], openQuestions: [] };
+  await run(async ({ page, requests, importModel }) => {
+    await openAssistant(page);
+    const launcher = page.locator("#ps-inspector-panel-assistant");
+    const before = await savedState(page);
+    await launcher.getByRole("button", { name: "Generate security requirements" }).click();
+    const output = page.locator('#ps-inspector-panel-comments [data-output="requirements"]');
+    await output.getByText(handoff.answer).waitFor();
+    await output.getByText(/SR-1.*Classify case data/).click();
+    const verification = output.getByRole("button", { name: handoff.requirements[0].verification[0], exact: true });
+    const previous = await moveViewport(page);
+    await verification.click();
+    await expectFocused(page, "node", api.id, previous);
+    assert.equal(await verification.isVisible(), true, "Verification stays expanded in Review Comment");
+    assert.equal(await verification.evaluate(button => button === button.ownerDocument.activeElement), true);
+    assert.equal(await page.locator(".ps-review-return").count(), 0);
+    await element(page, "node", api.id).locator(".ps-node-title").click();
+    await page.getByRole("tabpanel", { name: "Properties", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Back to Review Comment", exact: true }).click();
+    await until(() => verification.evaluate(button => button === button.ownerDocument.activeElement), "Back restores the verification step");
+    const pending = page.waitForEvent("download");
+    await output.getByRole("button", { name: "Download Markdown" }).click();
+    assert.match((await pending).suggestedFilename(), /security-requirements\.md$/);
+    await openAssistant(page);
+    assert.doesNotMatch(await launcher.innerText(), /SR-1|Review contract|Download Markdown|Copy Markdown/);
+    assert.deepEqual((await savedState(page)).doc, before.doc);
+    await launcher.getByRole("button", { name: "Open Review Comment" }).click();
+    await output.getByText(handoff.answer).waitFor();
+    await importModel(fixture());
+    await output.waitFor({ state: "detached" });
+    assert.equal(requests.length, 1);
+  }, { designer: true, respond: ({ route }) => reply(route, handoff) });
+});
+
+test("production: decisions survive an AI rerun, reopen on changed evidence and recover in standalone HTML", async () => {
   let portable;
   await run(async ({ page, requests }) => {
     await settleReviewGeometry(page);
     const original = (await savedState(page)).doc;
     assert.equal(original.findings.length, findings.length);
-    assert.ok(original.findingAnalysis.id);
-    assert.ok(original.findings.every(item => item.status === "Active" && item.accepted === false));
-    await (await openFinding(page, "Node finding")).getByRole("button", { name: "Create issue", exact: true }).click();
-    const acceptedIssue = (await savedState(page)).doc;
-    assert.equal(acceptedIssue.findings.find(item => item.id === "node").accepted, true);
+    assert.ok(original.findings.every(item => item.status === "Active" && !item.decision));
+    const byId = (doc, id) => doc.findings.find(item => item.id === id);
+    const decide = async (title, action, ...steps) => {
+      const detail = await openFinding(page, title, "Needs triage");
+      await detail.getByRole("button", { name: action, exact: true }).click();
+      for (const step of steps) await step(detail);
+    };
+    const press = name => detail => detail.getByRole("button", { name, exact: true }).click();
+    await decide("Flow finding", "Fix", press("Create Bug"));
+    const fixed = (await savedState(page)).doc;
+    assert.equal(fixed.workItems.length, original.workItems.length + 1);
     await page.getByRole("button", { name: /^Undo/ }).click();
-    assert.deepEqual((await savedState(page)).doc, original, "One Undo removes the issue and its acceptance marker");
+    assert.deepEqual((await savedState(page)).doc, original, "One Undo removes Work and its decision");
     await page.getByRole("button", { name: /^Redo/ }).click();
-    assert.deepEqual((await savedState(page)).doc, acceptedIssue);
-    const flowDetail = await openFinding(page, "Flow finding");
-    await flowDetail.getByText("Work item actions", { exact: true }).click();
-    await flowDetail.getByRole("button", { name: "Create work item", exact: true }).click();
-    const acceptedWork = (await savedState(page)).doc;
-    await page.getByRole("button", { name: /^Undo/ }).click();
-    assert.deepEqual((await savedState(page)).doc, acceptedIssue, "One Undo removes Work and its acceptance marker");
-    await page.getByRole("button", { name: /^Redo/ }).click();
-    assert.deepEqual((await savedState(page)).doc, acceptedWork);
-    await (await openFinding(page, "Boundary finding")).getByRole("button", { name: "Resolve", exact: true }).click();
+    assert.deepEqual((await savedState(page)).doc, fixed);
+    await decide("Node finding", "Accept risk", detail => detail.getByLabel("Reason", { exact: true }).fill("Internal only"),
+      detail => detail.getByLabel("Risk owner", { exact: true }).fill("Dana"), press("Save accepted risk"));
+    await decide("Boundary finding", "Not an issue", press("Duplicate"));
     const reviewed = (await savedState(page)).doc;
     await page.reload();
     await page.getByRole("tab", { name: /^Findings\b/ }).click();
     assert.deepEqual((await savedState(page)).doc, reviewed);
-    await page.getByLabel("Findings status").selectOption("all");
-    assert.equal(await (await openFinding(page, "Node finding")).getByRole("button", { name: "Create issue", exact: true }).isDisabled(), true);
-    const recoveredWork = await openFinding(page, "Flow finding");
-    await recoveredWork.getByText("Work item actions", { exact: true }).click();
-    assert.equal(await recoveredWork.getByRole("button", { name: "Create work item", exact: true }).isDisabled(), true);
-    await (await openFinding(page, "Boundary finding")).getByRole("button", { name: "Reopen", exact: true }).waitFor();
-    assert.equal(requests.length, 1, "Reload and lifecycle actions never request AI");
-    const confirmations = [];
-    page.removeAllListeners("dialog");
-    page.on("dialog", async dialog => {
-      confirmations.push({ type: dialog.type(), message: dialog.message() });
-      await dialog.accept();
-    });
-    for (const title of ["Node finding", "Flow finding"]) {
-      await (await openFinding(page, title)).getByRole("button", { name: "Delete", exact: true }).click();
-      await finding(page, title).waitFor({ state: "detached" });
+    assert.equal(requests.length, 1, "Reload and decisions never request AI");
+    const analyze = async () => {
+      const previous = (await savedState(page)).doc.findingAnalysis.id;
+      await openAssistant(page);
+      await page.getByRole("button", { name: "Analyze model", exact: true }).click();
+      await until(async () => (await savedState(page)).doc.findingAnalysis.id !== previous, "new review saved");
+      return (await savedState(page)).doc;
+    };
+    const rerun = await analyze();
+    assert.equal(rerun.findings.length, findings.length, "A repeated finding is matched, not duplicated");
+    for (const id of ["edge", "node", "boundary"]) {
+      assert.deepEqual(byId(rerun, id).decision, byId(reviewed, id).decision, `${id} keeps its decision`);
+      assert.equal(byId(rerun, id).status, byId(reviewed, id).status);
     }
-    const deleted = (await savedState(page)).doc;
-    assert.deepEqual(deleted, { ...reviewed, findings: reviewed.findings.filter(item => !["node", "edge"].includes(item.id)) },
-      "Delete keeps the separate Issue and Work snapshots unchanged");
-    assert.equal(confirmations.length, 2);
-    assert.ok(confirmations.every(dialog => dialog.type === "confirm" && dialog.message.startsWith("Delete this finding?")));
-    await openAssistant(page);
-    const brief = page.locator(".ps-assistant-analysis-summary");
-    assert.match(await brief.innerText(), /3 High/);
-    assert.equal(await brief.getByRole("button", { name: /^View finding:/ }).count(), 3);
-    await page.getByRole("button", { name: "Analyze model", exact: true }).click();
-    await until(async () => (await savedState(page)).doc.findingAnalysis.id !== deleted.findingAnalysis.id, "new review saved");
-    const rerun = (await savedState(page)).doc;
-    assert.equal(rerun.findings.length, findings.length);
-    assert.ok(rerun.findings.every(item => item.status === "Active" && item.accepted === false));
-    assert.deepEqual(rerun.issues, deleted.issues);
-    assert.deepEqual(rerun.workItems, deleted.workItems);
+    assert.deepEqual(rerun.workItems, reviewed.workItems);
     await page.getByRole("button", { name: /^Undo/ }).click();
-    assert.deepEqual((await savedState(page)).doc, deleted, "Reanalysis is one undoable review replacement");
+    assert.deepEqual((await savedState(page)).doc, reviewed, "A rerun is one undoable step");
+    await page.getByRole("button", { name: /^Redo/ }).click();
     portable = await nativeExport(page);
-    assert.deepEqual(portable.doc, deleted);
-    const workbook = await readWorkbookDownload(page);
-    const rows = workbook["AI findings"], status = rows[0].indexOf("Status");
-    assert.equal(rows.length, deleted.findings.length + 1);
-    assert.equal(rows.find(row => row[0] === "boundary")[status], "Resolved");
-    assert.equal(rows.some(row => ["node", "edge"].includes(row[0])), false);
+    assert.deepEqual(portable.doc, rerun);
+    const rows = (await readWorkbookDownload(page))["AI findings"], decision = rows[0].indexOf("Decision");
+    assert.match(rows.find(row => row[0] === "node")[decision], /Accept risk\nOwner: Dana\nReason: Internal only/);
+
+    await element(page, "node", "n_client").click();
+    await page.getByRole("tab", { name: "Properties", exact: true }).click();
+    await page.locator("#ps-inspector-panel-properties").getByLabel(/^Description/).first().fill("Now reachable from the internet.");
+    const changed = await analyze();
+    assert.equal(byId(changed, "node").decision.reopened, "evidence");
+    assert.equal(byId(changed, "node").status, "Active");
+    assert.equal(byId(changed, "boundary").decision.reopened, undefined, "Only the finding on the changed element returns");
+    await (await openFinding(page, "Node finding", "Needs triage")).getByText(/Evidence changed since you chose Accept risk/).waitFor();
   });
   await run(async ({ page, virtualFiles, requests }) => {
-    await page.getByRole("tab", { name: /^Findings\b/ }).click();
-    await page.getByLabel("Findings status").selectOption("all");
+    await showTriaged(page);
     await (await openFinding(page, "Boundary finding")).getByRole("button", { name: "Reopen", exact: true }).waitFor();
     await page.locator('button[aria-controls="ps-command-menu-file"]').click();
     const downloadEvent = page.waitForEvent("download");
@@ -679,18 +710,45 @@ test("production: saved finding lifecycle preserves copies, reanalysis history a
     virtualFiles.set("/saved-findings.html", Buffer.concat(chunks).toString("utf8"));
     await page.evaluate(key => localStorage.removeItem(key), autosaveKey);
     await page.goto(`${origin}/saved-findings.html`);
-    await page.getByRole("tab", { name: /^Findings\b/ }).click();
-    await page.getByLabel("Findings status").selectOption("all");
+    await showTriaged(page);
     await (await openFinding(page, "Boundary finding")).getByRole("button", { name: "Reopen", exact: true }).click();
     const edited = (await savedState(page)).doc;
     assert.deepEqual(edited, { ...portable.doc, findings: portable.doc.findings.map(item =>
-      item.id === "boundary" ? { ...item, status: "Active" } : item) });
+      item.id === "boundary" ? { ...item, status: "Active", decision: { ...item.decision, reopened: "reviewer" } } : item) });
     await page.reload();
-    await page.getByRole("tab", { name: /^Findings\b/ }).click();
-    await (await openFinding(page, "Boundary finding")).getByRole("button", { name: "Resolve", exact: true }).waitFor();
+    await (await openFinding(page, "Boundary finding", "Needs triage")).getByRole("button", { name: "Keep decision", exact: true }).waitFor();
     assert.deepEqual((await savedState(page)).doc, edited);
     assert.equal(requests.length, 0, "Saved findings remain editable in standalone without requesting AI");
   }, { standalone: true, initial: portable });
+});
+
+test("production: Simulate breach turns its protections into linked work once", async () => {
+  await run(async ({ page, requests }) => {
+    await openAssistant(page);
+    const simulate = async () => {
+      await page.getByRole("button", { name: "Simulate breach", exact: true }).click();
+      await page.locator(".ps-breach-mitigations").waitFor({ timeout: 15_000 });
+    };
+    await simulate();
+    const mitigations = page.locator(".ps-breach-mitigations");
+    const before = (await savedState(page));
+    await mitigations.getByRole("button", { name: "Create 2 Bugs", exact: true }).click();
+    const after = await savedState(page);
+    assert.equal(after.doc.workItems.length, before.doc.workItems.length + 2);
+    assert.equal(after.past.length, before.past.length + 1, "All of the simulation's work is one Undo step");
+    for (const id of ["node", "edge"]) {
+      const { decision } = after.doc.findings.find(item => item.id === id);
+      const work = after.doc.workItems.find(item => item.id === decision.workItemId);
+      assert.deepEqual([decision.outcome, work.workItemType, work.severity, work.decision], ["fix", "Bug", "2 - High", "accepted"]);
+      assert.ok(work.title && work.description.includes(id), "Simulation work carries the full finding, not only its recommendation");
+    }
+    await openAssistant(page);
+    await simulate();
+    assert.equal(await mitigations.getByRole("button", { name: /^Create/ }).count(), 0, "Repeating the simulation offers no duplicates");
+    await mitigations.getByRole("button", { name: "Open Work", exact: true }).waitFor();
+    assert.equal(requests.length, 1);
+  }, { respond: ({ route }) => reply(route, { answer: "Synthetic.", references: [], findings: findings.map((item, index) =>
+    ({ ...item, recommendation: index < 2 ? `Protect ${item.id}.` : "" })) }) });
 });
 
 test("production: both AI contexts carry complete saved guidance and accepted findings retain unverified provenance", async () => {
@@ -715,15 +773,13 @@ test("production: both AI contexts carry complete saved guidance and accepted fi
       typeId: "nt_browser", definitionSource: "saved", ...guidance, appliesToNodeIds: ["n_api"],
     });
     assert.equal(context.nodes.find(node => node.id === "n_client").description, undefined);
-    await (await openFinding(page, "Flow finding")).getByRole("button", { name: "Create issue", exact: true }).click();
-    const issue = (await savedState(page)).doc.issues.find(item => item.title === "Flow finding");
-    assert.match(issue.description, /unverified reference context \(not deployment evidence\)/);
-    assert.match(issue.description, /nt_browser.*revision 7/);
-    assert.match(issue.description, /https:\/\/example.invalid\/synthetic-guidance/);
     const detail = await openFinding(page, "Available reference finding");
-    await detail.getByText("Work item actions", { exact: true }).click();
-    await detail.getByRole("button", { name: "Create work item", exact: true }).click();
-    assert.ok((await savedState(page)).doc.workItems.some(item => /nt_browser.*revision 7/.test(item.description)));
+    await detail.getByRole("button", { name: "Fix", exact: true }).click();
+    await detail.getByRole("button", { name: "Create Task", exact: true }).click();
+    const work = (await savedState(page)).doc.workItems.find(item => item.title === "Available reference finding");
+    assert.match(work.description, /unverified reference context \(not deployment evidence\)/);
+    assert.match(work.description, /nt_browser.*revision 7/);
+    assert.match(work.description, /https:\/\/example.invalid\/synthetic-guidance/);
   }, { initial });
   await run(async ({ page, requests, planRequests }) => {
     const before = await savedState(page);
@@ -755,10 +811,10 @@ test("production: both AI contexts carry complete saved guidance and accepted fi
   }) });
 });
 
-// Design with AI is the third tab of the AI Assistant inspector panel.
+// Launch the design workspace without recreating the wizard.
 const designerDialog = page => page.locator(".ps-assistant .ps-assistant-design");
 const designSummary = (page, text) => designerDialog(page).locator(".ps-wizard-summary").filter({ hasText: text });
-const designTab = page => page.locator(".ps-assistant").getByRole("tab", { name: "Design with AI", exact: true });
+const designTab = page => page.locator(".ps-assistant").getByRole("button", { name: "Design with AI", exact: true });
 const closeInspector = page => page.getByRole("button", { name: "Close inspector", exact: true }).click();
 const globalRedo = page => page.locator(".ps-command-history").getByRole("button", { name: "Redo", exact: true });
 
@@ -788,7 +844,7 @@ async function openDesigner(page, first = false) {
     await page.getByRole("menuitem", { name: /^Design with AI/ }).click();
   }
   await designerDialog(page).waitFor();
-  assert.equal(await designTab(page).getAttribute("aria-selected"), "true");
+  assert.equal(await designTab(page).getAttribute("aria-pressed"), "true");
 }
 // Sends the first prompt from the Describe step, or a refinement once a result is shown.
 // Existing-scenario edits opt into "Add to …"; pass { target: "new" } to keep the default new scenario.
@@ -1006,7 +1062,7 @@ test("production designer: a new design defaults to its own scenario, leaves the
       `${added.nodeIds.length} Components`, `${added.edgeIds.length} Data flows`, `${added.boundaryIds.length} Trust boundaries`,
     ]);
     await designerDialog(page).getByRole("button", { name: "Continue to AI Analysis", exact: true }).click();
-    assert.equal(await page.locator(".ps-assistant").getByRole("tab", { name: "AI Analysis", exact: true }).getAttribute("aria-selected"), "true");
+    assert.equal(await page.locator(".ps-assistant").getByRole("button", { name: "AI Analysis", exact: true }).getAttribute("aria-pressed"), "true");
     await designTab(page).click();
     await designerDialog(page).getByRole("button", { name: "Undo model change", exact: true }).click();
     await designerDialog(page).getByRole("heading", { name: "Design undone", exact: true }).waitFor();
@@ -1089,8 +1145,8 @@ test("production designer: exact Power Pages prompt sends neutral public choices
     assert.deepEqual((await savedState(page)).doc, portable.doc);
     await openAssistant(page);
     await page.getByRole("button", { name: "Analyze model", exact: true }).click();
-    await until(async () => requests.length === 2 &&
-      await page.getByRole("button", { name: "Analyze model", exact: true }).isEnabled(), "synthetic public-product review completed");
+    await page.locator('#ps-inspector-panel-comments [data-output="analysis"]').getByText("Synthetic scoped public product review.", { exact: true }).waitFor();
+    assert.equal(requests.length, 2);
     const review = requests[1].context;
     assert.deepEqual(review.aiDesignGuidance.map(entry => entry.typeId).sort(), ["CopilotStudio", "Dataverse", "PowerPages"]);
     for (const entry of review.aiDesignGuidance) {
@@ -1481,7 +1537,7 @@ test("production designer: privacy flow data is immediately visible on the recei
 
 test("production designer: closing the inspector retains conversation and draft without persisting or sharing them", async () => {
   await run(async ({ page, requests, importModel }) => {
-    const panelTab = name => page.locator(".ps-assistant").getByRole("tab", { name, exact: true });
+    const panelTab = name => page.locator(".ps-assistant").getByRole("button", { name, exact: true });
     const startingPoint = () => designerDialog(page).getByRole("group", { name: "Starting point", exact: true });
     await openDesigner(page);
     await sendDesign(page, "Remember this design conversation");
@@ -1541,13 +1597,13 @@ test("production designer: the Design with AI tab is keyboard-operable and keeps
   await run(async ({ page, requests }) => {
     await openDesigner(page);
     const before = await savedState(page);
-    assert.deepEqual(await page.locator(".ps-assistant").getByRole("tab").allTextContents(), ["AI Analysis", "Design with AI", "Chat"]);
-    await page.locator(".ps-assistant").getByRole("tab", { name: "AI Analysis", exact: true }).click();
+    assert.deepEqual(await page.getByRole("group", { name: "AI tasks" }).getByRole("button").allTextContents(), ["AI Analysis", "Design with AI", "Chat"]);
+    await page.locator(".ps-assistant").getByRole("button", { name: "AI Analysis", exact: true }).click();
     await designerDialog(page).waitFor({ state: "hidden" });
     await designTab(page).focus();
     await page.keyboard.press("Enter");
     await designerDialog(page).waitFor();
-    assert.equal(await designTab(page).getAttribute("aria-selected"), "true");
+    assert.equal(await designTab(page).getAttribute("aria-pressed"), "true");
     await designerDialog(page).getByRole("button", { name: /^Describe your system/ }).focus();
     await page.keyboard.press("Enter");
     await designerPrompt(page).waitFor();
@@ -1558,7 +1614,7 @@ test("production designer: the Design with AI tab is keyboard-operable and keeps
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, `${width}px has no page overflow`);
       assert.equal(await designerDialog(page).evaluate(element => element.scrollWidth <= element.clientWidth + 1), true,
         `${width}px wizard has no horizontal overflow`);
-      await page.locator(".ps-assistant").getByRole("tab", { name: "Chat", exact: true }).click();
+      await page.locator(".ps-assistant").getByRole("button", { name: "Chat", exact: true }).click();
       await designTab(page).click();
       assert.equal(await designerPrompt(page).inputValue(), "Keep this draft while switching");
     }
@@ -1797,13 +1853,21 @@ const finding = (page, title) => aiCards(page).filter({
 const heading = (page, title) => finding(page, title).getByRole("button", { name: `Focus finding: ${title}`, exact: true });
 const commonDetail = page => page.locator("[data-finding-detail]");
 const openAssistant = page => page.getByRole("tab", { name: "AI Assistant", exact: true }).click();
-async function openFinding(page, title) {
+async function openFinding(page, title, view) {
   await page.getByRole("tab", { name: /^Findings\b/ }).click();
   if (!await page.locator("[data-findings-list]").isVisible()) {
     await page.locator(".ps-findings").getByRole("button", { name: "Findings list", exact: true }).click();
   }
+  if (view) await page.locator(".ps-findings-views").getByRole("button", { name: new RegExp(`^${view}`) }).click();
   await finding(page, title).getByRole("button", { name: "Details", exact: true }).click();
   return commonDetail(page);
+}
+async function showTriaged(page) {
+  await page.getByRole("tab", { name: /^Findings\b/ }).click();
+  if (!await page.locator("[data-findings-list]").isVisible()) {
+    await page.locator(".ps-findings").getByRole("button", { name: "Findings list", exact: true }).click();
+  }
+  await page.locator(".ps-findings-views").getByRole("button", { name: /^Triaged/ }).click();
 }
 const element = (page, kind, id) => page.locator(
   kind === "edge" ? `.react-flow__edge[data-id="${id}"]`
@@ -1847,12 +1911,13 @@ test("production navigation: exact AI references and Back preserve scenario, fil
   await run(async ({ page }) => {
     await settleReviewGeometry(page);
     await openAssistant(page);
-    await page.getByRole("tab", { name: "Chat", exact: true }).click();
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
     await page.getByLabel("Ask about this model", { exact: true }).fill("Unsent review question");
-    await page.getByRole("tab", { name: "AI Analysis", exact: true }).click();
+    await page.getByRole("button", { name: "AI Analysis", exact: true }).click();
     await page.getByRole("tab", { name: /^Findings\b/ }).click();
     await scenario(page).selectOption("s_archive");
-    await element(page, "node", "n_archive").click();
+    await element(page, "node", "n_archive").locator(".ps-node-title").click();
+    await expectSelected(page, "node", "n_archive");
     await page.locator('button[aria-controls="ps-command-menu-filter"]').click();
     await page.getByLabel("Search", { exact: true }).fill("Archive");
     await page.getByRole("button", { name: "Apply", exact: true }).click();
@@ -1866,6 +1931,9 @@ test("production navigation: exact AI references and Back preserve scenario, fil
     await origin.click();
     await expectSelected(page, "node", "n_client");
     assert.equal(await scenario(page).inputValue(), "s_primary");
+    assert.equal(await detail.isVisible(), true);
+    assert.deepEqual((await savedState(page)).view.filter, before.view.filter);
+    await element(page, "node", "n_client").locator(".ps-node-title").click();
     await page.getByRole("button", { name: "Back to finding", exact: true }).waitFor();
     if (process.env.SDS_TEST_OUTPUT_DIR) {
       await page.screenshot({ path: resolve(process.env.SDS_TEST_OUTPUT_DIR, "findings-exact-target.png") });
@@ -1887,9 +1955,9 @@ test("production navigation: exact AI references and Back preserve scenario, fil
       await page.screenshot({ path: resolve(process.env.SDS_TEST_OUTPUT_DIR, "findings-back-context.png") });
     }
     await openAssistant(page);
-    await page.getByRole("tab", { name: "Chat", exact: true }).click();
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
     assert.equal(await page.getByLabel("Ask about this model", { exact: true }).inputValue(), "Unsent review question");
-    await page.getByRole("tab", { name: "AI Analysis", exact: true }).click();
+    await page.getByRole("button", { name: "AI Analysis", exact: true }).click();
     await page.locator('button[aria-controls="ps-command-menu-filter"]').click();
     await page.getByRole("button", { name: "Clear all", exact: true }).click();
     await page.keyboard.press("Escape");
@@ -1897,87 +1965,50 @@ test("production navigation: exact AI references and Back preserve scenario, fil
     await openFinding(page, "Node finding");
     await origin.click();
     assert.equal(await page.getByRole("button", { name: "Unpin inspector tab", exact: true }).count(), 1,
-      "Explicit Properties navigation preserves the pin preference");
+      "Diagram previews preserve the pin preference");
     await element(page, "node", "n_client").focus();
     await page.keyboard.press("Delete");
     await until(() => element(page, "node", "n_client").count().then(count => count === 0), "original AI target removed");
-    await page.getByRole("button", { name: "Back to finding", exact: true }).click();
+    assert.equal(await detail.isVisible(), true, "The pinned review remains visible");
     assert.equal(await detail.getByRole("button", { name: /^View affected element:/ }).isDisabled(), true,
       "A removed primary reference never silently becomes a different same-title object");
     assert.equal(await origin.isDisabled(), true);
     assert.equal(await detail.locator('[data-reference-id="n_api"]').isEnabled(), true,
       "The other explicitly identified reference remains a separate action");
-    assert.equal(await detail.getByRole("button", { name: "Create issue", exact: true }).isDisabled(), true,
-      "Creation cannot silently switch away from its original target");
+    assert.equal(await detail.getByRole("button", { name: "Fix", exact: true }).isEnabled(), true,
+      "Removing the diagram target does not remove the reviewer's decision");
   }, { initial, respond: ({ route }) => reply(route, { answer: "Exact synthetic references.", findings: responses, references: [] }) });
 });
 
-test("production navigation: created record IDs land exactly in popup and support a nested Back journey", async () => {
+test("production navigation: Fix links the exact record in a popup and supports a nested Back journey", async () => {
   const initial = fixture();
-  initial.doc.issues.push({ ...initial.doc.issues[0], id: "i_same_title", title: "Node finding",
-    description: "Existing same-title record", status: "Resolved", targetId: "n_api" });
   initial.doc.workItems = [{ id: "wi_same_title", title: "Flow finding", description: "Existing same-title work", link: "" }];
   await run(async ({ page }) => {
     await settleReviewGeometry(page);
     await page.getByRole("button", { name: "Unpin inspector tab", exact: true }).click();
-    await page.getByRole("tab", { name: /^Issues\b/ }).click();
-    const issues = page.locator("#ps-inspector-panel-issues");
-    await issues.getByRole("tab", { name: /^Resolved/ }).click();
-    await issues.getByPlaceholder("Search issues…").fill("Node finding");
-    await issues.getByRole("button", { name: "Details", exact: true }).click();
-    await issues.getByPlaceholder("Reply…").fill("Unsent reply on the other record");
-    await page.getByRole("tab", { name: /^Findings\b/ }).click();
     const child = await popOutReview(page);
-    const detail = await openFinding(child, "Node finding");
-    const before = await savedState(page);
-    await detail.getByRole("button", { name: "Create issue", exact: true }).click();
-    const created = (await savedState(page)).doc.issues.filter(item => !before.doc.issues.some(old => old.id === item.id));
-    assert.equal(created.length, 1);
-    assert.equal(created[0].targetId, "n_client");
-    assert.equal(await detail.getByRole("button", { name: "Issue created", exact: true }).isDisabled(), true);
-    assert.equal(await detail.isVisible(), true, "Saving stays in the common detail");
-    await detail.getByRole("button", { name: "Edit issue and replies", exact: true }).click();
-    await child.locator("#ps-inspector-panel-issues").waitFor();
-    const exactRow = child.locator(`#ps-inspector-panel-issues [data-review-id="${created[0].id}"]`);
-    const exactControl = exactRow.locator(".ps-allissues-rowhead");
-    await until(() => exactControl.evaluate(control => control === control.ownerDocument.activeElement),
-      "Returned issue ID owns popup focus, not the Issues tab or title twin");
-    await frameSettled(child);
-    assert.equal(await exactControl.evaluate(control => control === control.ownerDocument.activeElement), true,
-      "A delayed generic tab-focus frame must not steal exact landing focus");
-    assert.equal(await exactRow.getByRole("button", { name: "Hide", exact: true }).count(), 1, "The exact saved row is revealed");
-    assert.equal(await child.getByPlaceholder("Search issues…").inputValue(), "Node finding");
-    assert.equal(await child.getByRole("tab", { name: /^Resolved/ }).getAttribute("aria-selected"), "true");
-    const twin = child.locator('#ps-inspector-panel-issues [data-review-id="i_same_title"]');
-    assert.equal(await twin.getByPlaceholder("Reply…").inputValue(), "Unsent reply on the other record");
-    const afterCreation = await savedState(page);
-    assert.equal(afterCreation.past.length, before.past.length + 1, "Only creation adds one Undo entry");
-    if (process.env.SDS_TEST_OUTPUT_DIR) {
-      await child.screenshot({ path: resolve(process.env.SDS_TEST_OUTPUT_DIR, "exact-created-issue-popup.png") });
-    }
-    await exactControl.click();
-    await child.getByRole("button", { name: "Back to Issues", exact: true }).click();
-    await until(() => exactControl.evaluate(control => control === control.ownerDocument.activeElement), "Nested Back returns to the saved record");
-    assert.equal(await twin.getByPlaceholder("Reply…").inputValue(), "Unsent reply on the other record");
-    await child.getByRole("button", { name: "Back to finding", exact: true }).click();
-    await until(() => detail.getByRole("button", { name: "Edit issue and replies", exact: true })
-      .evaluate(control => control === control.ownerDocument.activeElement), "Back returns to the exact common detail action");
-    assert.deepEqual((await savedState(page)).doc, afterCreation.doc);
-    assert.deepEqual((await savedState(page)).past, afterCreation.past);
-    const flowDetail = await openFinding(child, "Flow finding");
-    await flowDetail.getByText("Work item actions", { exact: true }).click();
-    await flowDetail.getByRole("button", { name: "Create work item", exact: true }).click();
-    const savedWork = (await savedState(page)).doc.workItems;
-    const newWork = savedWork.filter(item => item.id !== "wi_same_title");
-    assert.equal(newWork.length, 1);
-    const name = child.locator(`[data-review-kind="work"][data-review-id="${newWork[0].id}"]`).getByLabel("Name", { exact: true });
-    await until(() => name.evaluate(control => control === control.ownerDocument.activeElement), "Returned Work ID opens its exact editor");
+    const detail = await openFinding(child, "Flow finding");
+    await detail.getByRole("button", { name: "Fix", exact: true }).click();
+    await detail.getByRole("button", { name: "Create Task", exact: true }).click();
+    const saved = await savedState(page);
+    const [created, ...extra] = saved.doc.workItems.filter(item => item.id !== "wi_same_title");
+    assert.equal(extra.length, 0);
+    assert.equal(saved.doc.workItems.find(item => item.id === "wi_same_title").description, "Existing same-title work");
+    await until(() => detail.getAttribute("data-finding-id").then(id => id !== "edge"), "A decision moves to the next finding");
+    await showTriaged(child);
+    const triaged = await openFinding(child, "Flow finding");
+    await triaged.getByRole("button", { name: "Open work item", exact: true }).click();
+    const name = child.locator(`[data-review-kind="work"][data-review-id="${created.id}"]`).getByLabel("Name", { exact: true });
+    await child.locator(`[data-review-kind="work"][data-review-id="${created.id}"]`).waitFor();
     assert.equal(await name.inputValue(), "Flow finding");
-    assert.equal(savedWork.find(item => item.id === "wi_same_title").description, "Existing same-title work");
+    await until(() => child.evaluate(id => document.activeElement?.closest("[data-review-id]")?.dataset.reviewId === id, created.id),
+      "The linked Work ID owns popup focus, not its title twin");
     await child.close();
     await page.getByRole("button", { name: "Back to finding", exact: true }).click();
-    await until(() => commonDetail(page).getByRole("heading", { name: "Flow finding", exact: true }).evaluate(control => control === control.ownerDocument.activeElement),
-      "Native popup close preserves the created-record return journey");
+    await until(() => commonDetail(page).getByRole("button", { name: "Open work item", exact: true })
+      .evaluate(control => control === control.ownerDocument.activeElement), "Native popup close preserves the return journey");
+    assert.deepEqual((await savedState(page)).doc, saved.doc);
+    assert.deepEqual((await savedState(page)).past, saved.past);
   }, { initial });
 });
 
@@ -1988,18 +2019,22 @@ test("production navigation: reanalysis invalidates return context even when fin
     await openAssistant(page);
     await page.getByRole("button", { name: "Analyze model", exact: true }).click();
     await until(() => !!pending, "second synthetic analysis is pending");
-    await page.getByRole("button", { name: `Review findings (${findings.length})`, exact: true }).click();
+    await page.getByRole("tab", { name: /^Findings\b/ }).click();
     await heading(page, "Node finding").click();
+    await element(page, "node", "n_client").locator(".ps-node-title").click();
     await page.getByRole("button", { name: "Back to Findings", exact: true }).waitFor();
     await reply(pending, { answer: "New analysis with reused IDs.",
       findings: findings.map(item => item.id === "node" ? { ...item, title: "Replacement finding", references: [api] } : item),
       references: [] });
     await until(() => page.locator(".ps-review-return").count().then(count => count === 0), "analysis invalidates old return context");
+    assert.equal(await page.getByRole("tab", { name: "Properties", exact: true }).getAttribute("aria-selected"), "true",
+      "A background analysis must not take the user away from the diagram element they are inspecting");
     await page.getByRole("status").filter({ hasText: "previous return context is no longer available" }).waitFor();
     await expectSelected(page, "node", "n_client");
     await page.getByRole("tab", { name: /^Findings\b/ }).click();
     await heading(page, "Replacement finding").click();
     await expectSelected(page, "node", "n_api");
+    await element(page, "node", "n_api").locator(".ps-node-title").click();
     await page.getByRole("button", { name: "Back to Findings", exact: true }).waitFor();
     await importModel(fixture());
     await until(() => aiCards(page).count().then(count => count === 0), "replacement document loaded");
@@ -2015,6 +2050,7 @@ test("production navigation: short narrow journeys retain a complete field, retu
   await run(async ({ page }) => {
     await page.getByRole("button", { name: "Unpin inspector tab", exact: true }).click();
     await heading(page, "Flow finding").click();
+    await page.locator('.ps-edge-label[data-edge-id="e_request"] .ps-edge-num').click();
     const back = page.getByRole("button", { name: "Back to Findings", exact: true });
     await back.waitFor();
     const title = page.locator("#ps-inspector-panel-properties").getByLabel(/^Title/);
@@ -2026,6 +2062,7 @@ test("production navigation: short narrow journeys retain a complete field, retu
         return { y: row.getBoundingClientRect().y, width: row.getBoundingClientRect().width, available: inspector.clientWidth,
           tabsBottom: inspector.querySelector(".ps-inspector-tabs").getBoundingClientRect().bottom };
       });
+
       assert.ok(Math.abs(strip.y - strip.tabsBottom) <= 1);
       assert.equal(Math.round(strip.width), Math.round(strip.available));
       await title.scrollIntoViewIfNeeded();
@@ -2064,15 +2101,44 @@ test("production navigation: short narrow journeys retain a complete field, retu
   });
 });
 
+test("production: a filtered flow preview keeps the review, scope and filters without revealing parallel flows", async () => {
+  await run(async ({ page }) => {
+    await page.getByRole("button", { name: "Unpin inspector tab", exact: true }).click();
+    await scenario(page).selectOption("");
+    await page.locator('button[aria-controls="ps-command-menu-filter"]').click();
+    await page.getByLabel("Search", { exact: true }).fill("Archive");
+    await page.getByRole("button", { name: "Apply", exact: true }).click();
+    await element(page, "edge", "e_request").waitFor({ state: "detached" });
+    const panel = page.locator("#ps-inspector-panel-findings");
+    await panel.getByLabel("Search findings", { exact: true }).fill("Flow finding");
+    const trigger = heading(page, "Flow finding");
+    await trigger.focus();
+    const top = await panel.locator(".ps-findings").evaluate(root => root.scrollTop);
+    const before = await savedState(page);
+    await trigger.press("Enter");
+    await expectSelected(page, "edge", "e_request");
+    assert.equal(await scenario(page).inputValue(), "", "Show all stays selected");
+    assert.equal(await element(page, "edge", "e_parallel").count(), 0);
+    assert.equal(await panel.getByLabel("Search findings", { exact: true }).inputValue(), "Flow finding");
+    assert.equal(await trigger.evaluate(button => button === button.ownerDocument.activeElement), true);
+    assert.equal(await panel.locator(".ps-findings").evaluate(root => root.scrollTop), top);
+    assert.equal(await page.locator(".ps-review-return").count(), 0);
+    const after = await savedState(page);
+    for (const field of ["doc", "past", "future", "view"]) assert.deepEqual(after[field], before[field], field);
+    await page.locator('.ps-edge-label[data-edge-id="e_request"] .ps-edge-num').click();
+    await page.getByRole("tabpanel", { name: "Properties", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Back to Findings", exact: true }).click();
+    await element(page, "edge", "e_request").waitFor({ state: "detached" });
+    await until(() => trigger.evaluate(button => button === button.ownerDocument.activeElement), "Return to the exact reviewed tile");
+  });
+});
+
 test("production: unified finding titles and targets have distinct keyboard actions and exact scenario navigation", async () => {
   await run(async ({ page }) => {
     await scenario(page).selectOption("s_archive");
-    await page.getByRole("tab", { name: /^Issues/ }).click();
-    await page.getByRole("button", { name: /Analyzer navigation comparison/ }).click();
+    await page.getByRole("button", { name: "Focus finding: Analyzer navigation comparison", exact: true }).click();
     await expectSelected(page, "node", "n_client");
-    assert.equal(await scenario(page).inputValue(), "s_primary", "Issues select the target scenario");
-
-    await page.getByRole("tab", { name: /^Findings\b/ }).click();
+    assert.equal(await scenario(page).inputValue(), "s_primary", "Recorded findings select the target scenario");
     await scenario(page).selectOption("s_archive");
     const title = finding(page, "Node finding").getByRole("button", { name: "Details", exact: true });
     await title.focus();
@@ -2084,9 +2150,9 @@ test("production: unified finding titles and targets have distinct keyboard acti
     await page.keyboard.press("Space");
     await expectFocused(page, "node", "n_client", previous);
     assert.equal(await scenario(page).inputValue(), "s_primary");
-    await page.getByRole("button", { name: "Back to finding", exact: true }).click();
-    assert.equal(await scenario(page).inputValue(), "s_archive");
+    assert.equal(await commonDetail(page).isVisible(), true);
     await page.getByRole("button", { name: "Back to Findings", exact: true }).click();
+    assert.equal(await scenario(page).inputValue(), "s_archive");
     await until(() => title.evaluate(control => control === control.ownerDocument.activeElement), "keyboard returns to exact title");
 
     for (const [title, kind, id] of [
@@ -2098,7 +2164,7 @@ test("production: unified finding titles and targets have distinct keyboard acti
       await page.keyboard.press("Space");
       await expectFocused(page, kind, id, before);
       assert.equal(await page.getByRole("tab", { name: /^Findings\b/ }).getAttribute("aria-selected"), "true",
-        "Pinned card focus keeps the list, matching Issues");
+        "Pinned card focus keeps the list");
       assert.equal(await heading(page, title).getAttribute("aria-pressed"), "true");
       assert.equal(await page.locator(".ps-review-return").count(), 0, "Pinned focus-only clicks do not add a return strip");
     }
@@ -2111,8 +2177,10 @@ test("production: unified finding titles and targets have distinct keyboard acti
     await page.getByRole("button", { name: "Unpin inspector tab", exact: true }).click();
     await heading(page, "Node finding").click();
     await expectSelected(page, "node", "n_client");
+    assert.equal(await page.getByRole("tab", { name: /^Findings\b/ }).getAttribute("aria-selected"), "true");
+    await element(page, "node", "n_client").locator(".ps-node-title").click();
     await until(() => page.getByRole("tab", { name: "Properties", exact: true })
-      .getAttribute("aria-selected").then(value => value === "true"), "Unpinned inspector follows selection like Issues");
+      .getAttribute("aria-selected").then(value => value === "true"), "Unpinned inspector follows selection");
     await until(() => page.getByRole("tab", { name: "Properties", exact: true })
       .evaluate(tab => tab === document.activeElement), "Properties receives keyboard focus");
     await page.getByRole("tab", { name: /^Findings\b/ }).click();
@@ -2120,37 +2188,39 @@ test("production: unified finding titles and targets have distinct keyboard acti
   });
 });
 
-test("production: Assistant handles detached and unavailable references without creating orphan issues", async () => {
+test("production: findings with detached or unavailable references can still be decided", async () => {
   await run(async ({ page }) => {
     await page.getByRole("button", { name: "Unpin inspector tab", exact: true }).click();
     const unavailable = await openFinding(page, "Unavailable finding");
     await unavailable.getByText("No available diagram reference", { exact: true }).waitFor();
-    assert.equal(await unavailable.getByRole("button", { name: "Create issue", exact: true }).isDisabled(), true);
+    assert.equal(await unavailable.getByRole("button", { name: "Fix", exact: true }).isEnabled(), true);
     await unavailable.getByRole("button", { name: "Findings list", exact: true }).click();
     await heading(page, "Detached finding").click();
     await expectSelected(page, "node", "n_detached");
     assert.equal(await scenario(page).inputValue(), "", "Detached objects use Show all scenarios");
 
-    await page.getByRole("button", { name: "Back to Findings", exact: true }).click();
+    assert.equal(await page.getByRole("tabpanel", { name: /^Findings/ }).isVisible(), true);
     await heading(page, "Node finding").click();
+    await element(page, "node", "n_client").locator(".ps-node-title").click();
     await element(page, "node", "n_client").focus();
     await page.keyboard.press("Delete");
     await until(() => element(page, "node", "n_client").count().then(count => count === 0), "referenced node removed in the current model");
     await page.getByRole("button", { name: "Back to Findings", exact: true }).click();
     assert.equal(await heading(page, "Node finding").isDisabled(), true, "Removed targets become unavailable");
-    await (await openFinding(page, "Available reference finding")).getByRole("button", { name: "Create issue", exact: true }).click();
-    await page.waitForFunction(key => JSON.parse(localStorage.getItem(key) || "null")?.doc.issues
-      .some(issue => issue.title === "Available reference finding" && issue.targetId === "n_api"), autosaveKey);
+    const removed = await openFinding(page, "Node finding");
+    await removed.getByRole("button", { name: "Fix", exact: true }).click();
+    await removed.getByRole("button", { name: "Create Bug", exact: true }).click();
+    assert.match((await savedState(page)).doc.workItems.at(-1).description, /n_client/, "Work keeps the original element ID");
   });
 });
 
 test("production: Assistant Chat references share target navigation and preserve the conversation", async () => {
   await run(async ({ page, requests }) => {
     await openAssistant(page);
-    await page.getByRole("tab", { name: "Chat", exact: true }).click();
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
     await page.getByRole("textbox", { name: "Ask about this model", exact: true }).fill("Locate the synthetic controls");
     await page.getByRole("button", { name: "Send question", exact: true }).click();
-    await page.getByText("Synthetic response only.", { exact: true }).waitFor();
+    await page.locator("#ps-inspector-panel-chat").getByText("Synthetic response only.", { exact: true }).waitFor();
     assert.equal(requests.length, 2);
     assert.equal(requests[1].mode, "chat");
     await scenario(page).selectOption("s_archive");
@@ -2160,7 +2230,9 @@ test("production: Assistant Chat references share target navigation and preserve
     assert.equal(await page.getByRole("button", { name: "Focus Missing node", exact: true }).isDisabled(), true);
     await page.getByRole("tab", { name: "Properties", exact: true }).click();
     await openAssistant(page);
-    await page.getByText("Synthetic response only.", { exact: true }).waitFor();
+    assert.doesNotMatch(await page.locator(".ps-assistant-host").innerText(), /Synthetic response only\./);
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await page.locator("#ps-inspector-panel-chat").getByText("Synthetic response only.", { exact: true }).waitFor();
   });
 });
 
@@ -2185,7 +2257,7 @@ for (const savedScenarioId of [null, "s_missing"]) {
       assert.match(await notice.innerText(), /Scenario selector/);
       assert.match(await notice.innerText(), /Show all/);
 
-      await page.getByRole("tab", { name: "Chat", exact: true }).click();
+      await page.getByRole("button", { name: "Chat", exact: true }).click();
       assert.equal(await notice.isVisible(), true, "Chat explains the same missing prerequisite");
       const question = page.getByRole("textbox", { name: "Ask about this model", exact: true });
       assert.equal(await question.isDisabled(), true);
@@ -2199,8 +2271,8 @@ for (const savedScenarioId of [null, "s_missing"]) {
       await page.getByRole("button", { name: "Send question", exact: true }).click();
       await until(() => requests.length === 2, "Chat uses the selected scenario");
       assert.equal(requests[1].context.scenario.id, "s_primary");
-      await page.getByText("Synthetic response only.", { exact: true }).waitFor();
-      await page.getByRole("tab", { name: "AI Analysis", exact: true }).click();
+      await page.locator("#ps-inspector-panel-chat").getByText("Synthetic response only.", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "AI Analysis", exact: true }).click();
       await until(() => page.getByRole("button", { name: "Analyze model", exact: true })
         .isEnabled(), "Analysis is enabled after selecting a scenario");
       assert.equal(await page.getByRole("button", { name: "Simulate breach", exact: true }).isEnabled(), true);
@@ -2226,71 +2298,6 @@ test("production: Assistant explains a model with no scenarios without treating 
     assert.equal(await page.getByRole("combobox", { name: "Scenario", exact: true }).inputValue(), "");
     assert.equal(requests.length, 1, "A model without scenarios sends no additional AI context");
   });
-});
-
-test("production Findings: exact issue identity, unique totals, Undo/Redo, reanalysis and reload", async () => {
-  const initial = fixture();
-  initial.doc.issues.push({ ...initial.doc.issues[0], id: "i_title_decoy", title: "Node finding",
-    description: "Independent existing record with the same title.", targetId: "n_api" });
-  await run(async ({ page, requests }) => {
-    await settleReviewGeometry(page);
-    const panel = page.locator("#ps-inspector-panel-findings");
-    const total = await page.locator("#ps-inspector-tab-findings .ps-inspector-tab-count").textContent();
-    const detail = await openFinding(page, "Node finding");
-    const before = await savedState(page);
-    await detail.getByRole("button", { name: "Create issue", exact: true }).dblclick();
-    const after = await savedState(page);
-    const created = after.doc.issues.filter(issue => !before.doc.issues.some(previous => previous.id === issue.id));
-    assert.equal(created.length, 1, "Repeated Save creates exactly one real issue");
-    assert.equal(created[0].targetId, "n_client");
-    assert.equal(created[0].status, "Active", "Open is a display label, not a persisted enum migration");
-    assert.equal(await page.locator("#ps-inspector-tab-findings .ps-inspector-tab-count").textContent(), total,
-      "The explicit live/saved pair counts once");
-    assert.deepEqual(after.doc.issues.find(issue => issue.id === "i_title_decoy"), before.doc.issues.find(issue => issue.id === "i_title_decoy"));
-    assert.equal(after.past.length, before.past.length + 1);
-    assert.equal(await detail.getByRole("button", { name: "Issue created", exact: true }).isDisabled(), true);
-    assert.ok((await detail.innerText()).includes(created[0].id), "The common detail retains the returned ID");
-    await page.getByRole("button", { name: "Undo", exact: true }).click();
-    assert.deepEqual((await savedState(page)).doc, before.doc);
-    await detail.getByRole("status").filter({ hasText: "previously created issue is no longer available" }).waitFor();
-    assert.equal(await detail.getByRole("button", { name: "Create issue", exact: true }).isDisabled(), true,
-      "Undo must not allow a replacement issue or a title-twin lookup");
-    await page.getByRole("button", { name: "Redo", exact: true }).click();
-    assert.deepEqual((await savedState(page)).doc, after.doc);
-    await detail.getByRole("button", { name: "Resolve", exact: true }).click();
-    await page.getByRole("button", { name: "Back to Findings", exact: true }).click();
-    await page.getByRole("status").filter({ hasText: "no longer matches these filters" }).waitFor();
-    assert.equal(await panel.getByLabel("Findings status").inputValue(), "attention");
-    assert.equal(await aiCards(page).count(), findings.length - 1);
-    await panel.getByLabel("Findings status").selectOption("all");
-    assert.equal(await aiCards(page).count(), findings.length);
-    const beforeAnalysis = await savedState(page);
-    await openAssistant(page);
-    await page.getByRole("button", { name: "Analyze model", exact: true }).click();
-    await until(() => requests.length === 2 && page.getByRole("button", { name: "Analyze model", exact: true }).isEnabled(), "new retained generation");
-    await page.getByRole("button", { name: `Review findings (${findings.length})`, exact: true }).click();
-    assert.equal(await aiCards(page).count(), findings.length);
-    assert.equal(await panel.locator(`.ps-finding-card[data-finding-id="${created[0].id}"]`).getAttribute("data-finding-source"), "review",
-      "A later generation does not invent a historical AI origin");
-    assert.equal(await page.locator("#ps-inspector-tab-findings .ps-inspector-tab-count").textContent(), String(Number(total) + 1));
-    const afterAnalysis = await savedState(page);
-    assert.notEqual(afterAnalysis.doc.findingAnalysis.id, beforeAnalysis.doc.findingAnalysis.id);
-    assert.deepEqual(afterAnalysis.doc.issues, beforeAnalysis.doc.issues);
-    assert.equal(afterAnalysis.past.length, beforeAnalysis.past.length + 1, "Reanalysis is one undoable saved-review replacement");
-    await page.getByRole("button", { name: "Undo", exact: true }).click();
-    assert.deepEqual((await savedState(page)).doc, beforeAnalysis.doc);
-    await page.getByRole("button", { name: "Redo", exact: true }).click();
-    assert.deepEqual((await savedState(page)).doc, afterAnalysis.doc);
-    await page.reload();
-    await page.getByRole("tab", { name: /^Findings\b/ }).click();
-    await panel.getByLabel("Findings status").selectOption("all");
-    assert.equal(await aiCards(page).count(), findings.length, "AI findings persist as required by current main");
-    const savedCard = panel.locator(`.ps-finding-card[data-finding-id="${created[0].id}"]`);
-    await savedCard.getByRole("button", { name: "Details", exact: true }).click();
-    await commonDetail(page).getByText("Evidence and source", { exact: true }).click();
-    await commonDetail(page).getByText("Saved issue; original source not recorded.", { exact: true }).waitFor();
-    assert.deepEqual((await savedState(page)).doc, afterAnalysis.doc);
-  }, { initial });
 });
 
 test("production Findings: integrated STRIDE design remains readable in the normal and short inspector", async () => {
@@ -2350,7 +2357,7 @@ test("production Findings: integrated STRIDE design remains readable in the norm
     await detail.getByRole("button", { name: /^View affected element:/ }).click();
     await expectSelected(page, "edge", "e_request");
     await screenshot("stride-findings-exact-target.png");
-    await page.getByRole("button", { name: "Back to finding", exact: true }).click();
+    assert.equal(await detail.isVisible(), true);
     await page.getByRole("button", { name: "Back to Findings", exact: true }).click();
     assert.equal(await cell.getAttribute("aria-pressed"), "true");
     await panel.getByRole("button", { name: "Clear selected evidence count", exact: true }).click();
@@ -2373,17 +2380,17 @@ test("production Findings: integrated STRIDE design remains readable in the norm
   }, { initial, respond: ({ route }) => reply(route, { answer: "Synthetic design review only; no runtime evidence inspected.", findings: responses, references: [] }) });
 });
 
-test("production Findings: duplicate response IDs retain the prior review, exact Save link and Back context", async () => {
+test("production Findings: duplicate response IDs retain the prior review, decision and Back context", async () => {
   let pending;
   await run(async ({ page, requests }) => {
     await settleReviewGeometry(page);
-    const detail = await openFinding(page, "Node finding");
-    const beforeSave = await savedState(page);
-    await detail.getByRole("button", { name: "Create issue", exact: true }).click();
+    const first = await openFinding(page, "Node finding");
+    await first.getByRole("button", { name: "Fix", exact: true }).click();
+    await first.getByRole("button", { name: "Create Bug", exact: true }).click();
     const saved = await savedState(page);
-    const created = saved.doc.issues.find(issue => !beforeSave.doc.issues.some(old => old.id === issue.id));
-    assert.ok(created);
-    assert.equal(created.targetId, "n_client");
+    const created = saved.doc.workItems.at(-1);
+    await showTriaged(page);
+    const detail = await openFinding(page, "Node finding");
     const identity = await detail.getAttribute("data-review-id");
     await openAssistant(page);
     await page.getByRole("button", { name: "Analyze model", exact: true }).click();
@@ -2391,6 +2398,8 @@ test("production Findings: duplicate response IDs retain the prior review, exact
     await page.getByRole("tab", { name: /^Findings\b/ }).click();
     await detail.getByRole("button", { name: /^View affected element:/ }).click();
     await expectSelected(page, "node", "n_client");
+    await page.getByRole("button", { name: "Unpin inspector tab", exact: true }).click();
+    await element(page, "node", "n_client").locator(".ps-node-title").click();
     await page.getByRole("button", { name: "Back to finding", exact: true }).waitFor();
     await reply(pending, { answer: "This ambiguous response must not replace the review.", references: [], findings: [
       { ...findings[0], title: "First duplicate problem", references: [client] },
@@ -2401,14 +2410,12 @@ test("production Findings: duplicate response IDs retain the prior review, exact
     await page.getByRole("button", { name: "Back to finding", exact: true }).click();
     assert.equal(await detail.getAttribute("data-review-id"), identity, "The retained generation and return identity do not change");
     await detail.getByRole("heading", { name: "Node finding", exact: true }).waitFor();
-    assert.equal(await detail.getByRole("button", { name: "Issue created", exact: true }).isDisabled(), true);
-    assert.ok((await detail.innerText()).includes(created.id));
-    assert.equal(await aiCards(page).count(), findings.length);
+    assert.equal(await aiCards(page).count(), 1);
     assert.equal(await page.getByText("First duplicate problem", { exact: true }).count(), 0);
     assert.equal(await page.getByText("Second duplicate problem", { exact: true }).count(), 0);
-    await detail.getByRole("button", { name: "Edit issue and replies", exact: true }).click();
-    const row = page.locator(`#ps-inspector-panel-issues [data-review-id="${created.id}"] .ps-allissues-rowhead`);
-    await until(() => row.evaluate(control => control === control.ownerDocument.activeElement), "The original exact saved issue remains linked");
+    await detail.getByRole("button", { name: "Open work item", exact: true }).click();
+    await until(() => page.evaluate(id => document.activeElement?.closest("[data-review-id]")?.dataset.reviewId === id, created.id),
+      "The original exact work item remains linked");
     const after = await savedState(page);
     for (const field of ["doc", "past", "future"]) assert.deepEqual(after[field], saved[field], field);
     await openAssistant(page);

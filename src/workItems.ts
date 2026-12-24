@@ -1,5 +1,5 @@
-import { uid, type PsWorkItem, type WorkSubmissionReceipt } from "./types";
-import { isWorkItemSeverity, isWorkItemType } from "../shared/adoContract";
+import { uid, type FindingSeverity, type PsDocument, type PsIssue, type PsWorkItem, type WorkSubmissionReceipt } from "./types";
+import { isWorkItemSeverity, isWorkItemType, type WorkItemType } from "../shared/adoContract";
 import type { AssistantAnalysisSnapshot, AssistantFinding } from "./designAssistant";
 import { formatGuidanceReferences } from "./aiDesignGuidance";
 
@@ -8,7 +8,7 @@ const findingSeverities = {
 } as const satisfies Record<AssistantFinding["severity"], NonNullable<PsWorkItem["severity"]>>;
 
 export function workItemFromFinding(
-  finding: AssistantFinding, analysis: AssistantAnalysisSnapshot | null,
+  finding: AssistantFinding, analysis: Pick<AssistantAnalysisSnapshot, "scenarioId" | "scenarioName"> | null,
 ): Pick<PsWorkItem, "title" | "description" | "severity" | "workItemType" | "weaknessType" | "decision" | "link"> {
   return {
     title: finding.title,
@@ -27,6 +27,36 @@ export function workItemFromFinding(
         ? finding.references.map(reference => `- ${reference.kind}: ${reference.label} (${reference.id})`).join("\n")
         : "None supplied."}`,
     ].join("\n\n") + formatGuidanceReferences(finding.guidanceReferences),
+  };
+}
+
+// One analyzer rule can report many elements; they become one work item that lists each of them.
+export function workItemFromIssues(
+  doc: Pick<PsDocument, "nodes" | "edges" | "scenarios">, issues: readonly PsIssue[],
+  severity: FindingSeverity, workItemType: WorkItemType,
+): Pick<PsWorkItem, "title" | "description" | "severity" | "workItemType" | "link"> {
+  const [first] = issues;
+  if (!first) throw new Error("A work item needs at least one finding.");
+  const element = (issue: PsIssue) => {
+    const item = (issue.targetKind === "node" ? doc.nodes : doc.edges).find(item => item.id === issue.targetId);
+    return `- ${issue.targetKind}: ${item?.title || "Untitled"} (${issue.targetId}) [Finding ID: ${issue.id}]`;
+  };
+  const scenarioIds = [...new Set(issues.flatMap(issue => issue.scenarioIds))];
+  const details = [...new Set(issues.map(issue => issue.description.trim()).filter(Boolean))];
+  const guidance = [...new Set(issues.flatMap(issue => issue.resolutionLink ? [issue.resolutionLink] : []))];
+  return {
+    title: issues.length === 1 ? first.title : `${first.title} (${issues.length} elements)`,
+    severity: findingSeverities[severity], workItemType, link: "",
+    description: [
+      first.title,
+      `Source: ${first.kind ? `Analyzer rule ${first.kind}` : "Reviewer note"}\nSeverity: ${severity}`,
+      ...(scenarioIds.length ? [`Scenarios: ${scenarioIds.map(id =>
+        `${doc.scenarios.find(scenario => scenario.id === id)?.name ?? "Removed scenario"} (${id})`).join(", ")}`] : []),
+      ...details,
+      ...(issues.length === 1 && first.justification ? [`Justification:\n${first.justification}`] : []),
+      ...(guidance.length ? [`Guidance:\n${guidance.join("\n")}`] : []),
+      `Diagram references:\n${issues.map(element).join("\n")}`,
+    ].join("\n\n") + (issues.length === 1 ? formatGuidanceReferences(first.guidanceReferences) : ""),
   };
 }
 

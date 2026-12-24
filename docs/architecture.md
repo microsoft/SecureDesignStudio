@@ -288,7 +288,7 @@ sequenceDiagram
   IM->>IM: build expected issues per (kind, target)
   IM->>IM: reconcile with existing typed issues
   IM-->>Store: new doc
-  Store->>Store: one snapshot, setDoc, open Issues
+  Store->>Store: one snapshot, setDoc, open Findings
 ```
 
 ### Collaboration
@@ -324,8 +324,8 @@ sequenceDiagram
   API->>API: validate against strict schema and allowed references
   API-->>Panel: findings, answer or design
   Panel-->>User: suggestions for human review
-  User->>Panel: Accept a finding or design
-  Panel->>Panel: create issue or work item, or apply design as one Undo step
+  User->>Panel: Triage a finding or accept a design
+  Panel->>Panel: record decision and link Work for Fix, or apply design as one Undo step
 ```
 
 ## 8. Import and export adapters
@@ -366,23 +366,21 @@ metadata fields; they cannot add code.
 
 Reconciliation is what makes repeated reviews workable:
 
-- A finding is identified by `(kind, targetKind, targetId)`. When it still
-  triggers, its ID, status, replies and creation time are kept; title,
-  description and scenarios are refreshed.
+- An analyzer finding is identified by `(kind, targetKind, targetId)`. When it
+  still triggers, its ID, replies, reviewer severity and creation time are kept.
+  New evidence or broader scenario applicability reopens its decision for triage.
 - A typed finding is removed only after its rule has **completely** evaluated
   the target, or when the target no longer exists.
 - If a rule or required policy definition is unavailable, the finding is kept
   whole and labeled **Not re-evaluated**. It is not silently cleared.
 - Untyped issues (manual issues and authored threat notes) are never changed.
 
-AI Analysis is separate. It returns suggested findings with severities that
-stay suggestions until a person creates an issue or work item from them.
-The same response supplies plain-text `openQuestions` and `coverageNotes`;
-the client captures the requested node and flow counts. The API marks
-`findingsTruncated` when the response exceeds the 25-finding limit. The
-[snapshot](../src/components/AnalysisSnapshot.tsx) derives its headline,
-severity counts and actions from active saved findings, preserving review
-order within a severity. It does not parse the narrative or call AI again.
+AI Assistant starts analysis. [Review outputs](../src/components/ReviewOutputs.tsx)
+in **Review Comment** show the saved answer, `openQuestions`, `coverageNotes`,
+scope counts and truncation warning. The API flags responses over the 25-finding
+limit. Findings remain suggestions until triaged; choosing **Fix** creates linked
+Work, not a second issue. The review queue and output views read the saved
+review without another AI call.
 
 ## 10. Extensibility
 

@@ -82,7 +82,7 @@ export function registerTm7Contracts({ getHarness, exportModel }) {
         await page.getByLabel("Document status").getByText("tm7-badge-history.tma", { exact: true }).waitFor();
         const scenario = page.getByRole("combobox", { name: "Scenario", exact: true });
         assert.equal(await scenario.inputValue(), "s_primary");
-        const activeBadges = ["1 active issue", "1 open comment"];
+        const activeBadges = ["1 open comment", "1 open finding"];
         await until(async () => (await readBadges(page)).node.length === 2, "Primary scenario badges");
         assert.deepEqual(await readBadges(page), { node: activeBadges, edge: activeBadges },
           "A valid scenario excludes other scenarios' comments and issues");
@@ -93,7 +93,7 @@ export function registerTm7Contracts({ getHarness, exportModel }) {
         const beforeHistory = await history(page);
         const beforeBadges = await readBadges(page);
         assert.deepEqual(beforeBadges, {
-          node: [...activeBadges, "1 resolved comment", "1 resolved issue"], edge: activeBadges,
+          node: [...activeBadges, "1 resolved comment", "1 resolved finding"], edge: activeBadges,
         }, "Show all includes both active and resolved scenario-scoped badges");
 
         await page.evaluate(key => {

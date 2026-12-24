@@ -12,6 +12,7 @@ import {
   type InspectorTab,
 } from "../uiShell";
 import { resetDetailsTab } from "./detailsTabStore";
+import { inspectorViewLabels } from "../reviewNavigation";
 import { generateKey } from "../collab/crypto";
 import { diffDocuments } from "../diff";
 import { prepareTm7Export } from "../tm7Export";
@@ -111,7 +112,6 @@ type CommandId =
   | "review.analyze"
   | "review.findings"
   | "assistant.open"
-  | "review.issues"
   | "review.comments"
   | "review.deviations"
   | "review.changes"
@@ -171,8 +171,6 @@ export function Toolbar() {
     canRedo,
     allCommentsViewOpen,
     setAllCommentsViewOpen,
-    allIssuesViewOpen,
-    setAllIssuesViewOpen,
     diffViewOpen,
     setDiffViewOpen,
     diffChanges,
@@ -206,7 +204,6 @@ export function Toolbar() {
     setDocumentFileName,
     endReviewNavigation,
     setFindingDetail,
-    requestDesign,
     designSessionOpen,
     setDesignSessionOpen,
   } = useUiShell();
@@ -596,8 +593,8 @@ export function Toolbar() {
     }
     setOpenMenu(null);
     closeCommandMenu();
-    setAllIssuesViewOpen(true);
-    openInspector("issues", commandTriggerRef.current);
+    setFindingDetail(null);
+    openInspector("findings", commandTriggerRef.current);
   };
 
   const onNewScenario = () => setNewScenarioOpen(true);
@@ -1625,7 +1622,6 @@ export function Toolbar() {
 
   const showInspectorTab = (tab: InspectorTab) => {
     setAllCommentsViewOpen(tab === "comments");
-    setAllIssuesViewOpen(tab === "issues");
     setDiffViewOpen(tab === "changes");
     openInspector(tab, commandTriggerRef.current);
   };
@@ -1739,8 +1735,7 @@ export function Toolbar() {
         restoreFocus = false;
         setNewScenarioOpen(false);
         setDesignSessionOpen(true);
-        requestDesign();
-        showInspectorTab("assistant");
+        showInspectorTab("design");
         break;
       case "model.annotation": {
         restoreFocus = false;
@@ -1788,10 +1783,6 @@ export function Toolbar() {
       case "assistant.open":
         restoreFocus = false;
         showInspectorTab("assistant");
-        break;
-      case "review.issues":
-        restoreFocus = false;
-        showInspectorTab("issues");
         break;
       case "review.comments":
         restoreFocus = false;
@@ -2130,11 +2121,8 @@ export function Toolbar() {
                   AI Assistant
                 </button>
                 <div className="ps-command-menu-separator" />
-                <button role="menuitem" onClick={() => executeCommand("review.issues")}>
-                  <span>Issues</span><span className="ps-command-count">{doc.issues.length}</span>
-                </button>
                 <button role="menuitem" onClick={() => executeCommand("review.comments")}>
-                  <span>Comments</span><span className="ps-command-count">{doc.comments.length}</span>
+                  <span>{inspectorViewLabels.comments}</span><span className="ps-command-count">{doc.comments.length}</span>
                 </button>
                 {doc.deviations.length > 0 && (
                   <button role="menuitem" onClick={() => executeCommand("review.deviations")}>
@@ -2207,11 +2195,8 @@ export function Toolbar() {
                 <button role="menuitem" onClick={() => executeCommand("view.edges")}>
                   Edge list
                 </button>
-                <button role="menuitem" onClick={() => executeCommand("review.issues")}>
-                  Issues
-                </button>
                 <button role="menuitem" onClick={() => executeCommand("review.comments")}>
-                  Comments
+                  {inspectorViewLabels.comments}
                 </button>
                 {doc.deviations.length > 0 && (
                   <button role="menuitem" onClick={() => executeCommand("review.deviations")}>
@@ -2496,7 +2481,7 @@ export function Toolbar() {
           <button
             type="button"
             className={
-              inspectorVisible && inspectorActiveTab === "issues"
+              inspectorVisible && inspectorActiveTab === "findings"
                 ? "is-active"
                 : undefined
             }
@@ -2504,7 +2489,7 @@ export function Toolbar() {
               commandTriggerRef.current = event.currentTarget;
               executeCommand("review.analyze");
             }}
-            title="Analyze the current model for security and privacy issues"
+            title="Run the analyzer rules on the current model and open Findings"
           >
             <span className="ps-analyze-mark" aria-hidden="true">
               <span />
@@ -2527,9 +2512,9 @@ export function Toolbar() {
               commandTriggerRef.current = event.currentTarget;
               executeCommand("review.comments");
             }}
-            title="Open reviewer comments"
+            title="Open review outputs and reviewer comments"
           >
-            Comments <span className="ps-command-quick-count">{doc.comments.length}</span>
+            {inspectorViewLabels.comments} <span className="ps-command-quick-count">{doc.comments.length}</span>
           </button>
           {doc.deviations.length > 0 && (
             <button
@@ -3019,7 +3004,7 @@ export function Toolbar() {
           aria-haspopup="menu"
           aria-expanded={reviewOpen}
           className={
-            allCommentsViewOpen || allIssuesViewOpen || diffViewOpen
+            allCommentsViewOpen || diffViewOpen
               ? "ps-toolbar-active"
               : ""
           }
@@ -3042,19 +3027,8 @@ export function Toolbar() {
                 setOpenMenu(null);
               }}
             >
-              <span>{allCommentsViewOpen ? "✓ " : ""}Comments</span>
+              <span>{allCommentsViewOpen ? "✓ " : ""}{inspectorViewLabels.comments}</span>
               <span className="ps-menu-count">{doc.comments.length}</span>
-            </button>
-            <button
-              role="menuitemcheckbox"
-              aria-checked={allIssuesViewOpen}
-              onClick={() => {
-                setAllIssuesViewOpen(!allIssuesViewOpen);
-                setOpenMenu(null);
-              }}
-            >
-              <span>{allIssuesViewOpen ? "✓ " : ""}Issues</span>
-              <span className="ps-menu-count">{doc.issues.length}</span>
             </button>
             {diffChanges.length > 0 && (
               <button

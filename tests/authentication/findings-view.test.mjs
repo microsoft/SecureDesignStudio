@@ -41,12 +41,11 @@ function fixture() {
   doc.findingAnalysis = { ...assistantAnalysis };
   return {
     doc, documentSessionId: 7, assistantAnalysis, assistantFindings,
-    assistantFindingLinks: { analysis: assistantAnalysis, documentSessionId: 7, issues: new Map() },
   };
 }
 const ids = records => records.map(record => record.identity.id).sort();
 
-test("Findings: source, scope and status filters do not conflate saved with reviewed", () => {
+test("Findings: source, scope and decision filters keep every record in exactly one view", () => {
   const input = fixture();
   const before = structuredClone(input);
   const records = collectFindings(input);
@@ -56,10 +55,10 @@ test("Findings: source, scope and status filters do not conflate saved with revi
   assert.equal(records.find(record => record.identity.id === "i_rule").source, "rules");
   assert.equal(records.find(record => record.identity.id === "dv_one").source, "service");
   assert.equal(filterFindings(records, DEFAULT_FINDINGS_FILTER, "s_primary").length, 7);
-  assert.deepEqual(ids(filterFindings(records, { ...DEFAULT_FINDINGS_FILTER, status: "Needs review" }, null)), []);
-  assert.ok(filterFindings(records, { ...DEFAULT_FINDINGS_FILTER, status: "Open" }, null).every(record => record.saved));
+  assert.deepEqual(ids(filterFindings(records, { ...DEFAULT_FINDINGS_FILTER, view: "triaged" }, null)), ["i_resolved"]);
   assert.deepEqual(ids(filterFindings(records, { ...DEFAULT_FINDINGS_FILTER, scope: "current" }, null)), []);
-  assert.deepEqual(ids(filterFindings(records, { ...DEFAULT_FINDINGS_FILTER, scope: "scenario:s_archive", status: "all" }, "s_primary")), ["dv_one", "i_resolved"]);
+  assert.deepEqual(ids(filterFindings(records, { ...DEFAULT_FINDINGS_FILTER, scope: "scenario:s_archive" }, "s_primary")), ["dv_one"]);
+  assert.deepEqual(ids(filterFindings(records, { ...DEFAULT_FINDINGS_FILTER, scope: "scenario:s_archive", view: "triaged" }, "s_primary")), ["i_resolved"]);
   assert.deepEqual(ids(filterFindings(records, { ...DEFAULT_FINDINGS_FILTER, scope: "unscoped" }, "s_primary")), ["dv_one", "i_no_scenario"]);
   assert.deepEqual(ids(filterFindings(records, { ...DEFAULT_FINDINGS_FILTER, source: "ai", query: "client" }, "s_primary")), ["ai_one"]);
   assert.equal(findingScenarioLabel(records.find(record => record.identity.id === "dv_one"), input.doc), "All scenarios (model-wide)");
@@ -103,58 +102,29 @@ test("Findings: mappings use only declared categories and an exact known rule; u
   assert.equal(records.find(record => record.identity.id === "ai_unknown").next, "No recommendation was returned.");
 });
 
-test("Findings: only the returned issue ID joins a live/saved pair; same-title decoys remain independent", () => {
+test("Findings: AI findings and same-title issues stay independent records with their own decisions", () => {
   const input = fixture();
-  const live = collectFindings(input).find(record => record.identity.id === "ai_one");
-  input.doc.issues.push(issue("i_returned", { targetId: "n_client", title: live.title }));
-  input.assistantFindingLinks.issues.set("ai_one", "i_returned");
+  assert.equal(collectFindings(input).filter(record => record.title === "Repeated problem").length, 6);
+  input.doc.issues.find(record => record.id === "i_unknown").status = "Resolved";
   let records = collectFindings(input);
-  assert.equal(records.length, 8);
-  assert.equal(records.filter(record => record.source === "ai").length, 2);
-  assert.equal(records.find(record => record.identity.id === "ai_one").issue.id, "i_returned");
-  assert.equal(records.find(record => record.identity.id === "ai_one").status, "Open");
-  assert.ok(records.some(record => record.identity.id === "i_unknown"), "Title twin is not consumed");
-  input.doc.issues.find(record => record.id === "i_returned").status = "Resolved";
-  input.doc.issues.find(record => record.id === "i_returned").title = "Edited saved problem";
+  assert.equal(records.find(record => record.identity.id === "i_unknown").review.decided, true);
+  assert.equal(records.find(record => record.identity.id === "ai_one").review.decided, false,
+    "An issue decision does not silently change a similarly named AI finding");
+  input.assistantFindings[0].accepted = true;
   records = collectFindings(input);
-  assert.equal(records.find(record => record.identity.id === "ai_one").title, "Edited saved problem");
-  assert.equal(records.find(record => record.identity.id === "ai_one").status, "Open",
-    "An issue decision does not silently change the saved AI finding's lifecycle");
-  input.assistantFindings[0].status = "Resolved";
-  assert.equal(collectFindings(input).find(record => record.identity.id === "ai_one").status, "Resolved");
-  input.doc.issues.find(record => record.id === "i_returned").description = "";
-  input.doc.issues.find(record => record.id === "i_returned").scenarioIds = [];
-  input.doc.scenarios[1].nodeIds.push("n_client");
-  records = collectFindings(input);
-  assert.equal(records.find(record => record.identity.id === "ai_one").found, "No description is recorded.");
-  assert.deepEqual(records.find(record => record.identity.id === "ai_one").scenarioIds, ["s_primary", "s_archive"],
-    "A saved empty scope follows its exact target's memberships, not a stale scope guess");
-  input.doc.issues = input.doc.issues.filter(record => record.id !== "i_returned");
-  const removed = collectFindings(input).find(record => record.identity.id === "ai_one");
-  assert.equal(removed.savedIssueId, "i_returned");
-  assert.equal(removed.issue, undefined, "A removed saved record never substitutes a title twin");
-  assert.equal(removed.saved, true, "Deleting an issue never deletes the saved AI finding");
+  assert.deepEqual(records.find(record => record.identity.id === "ai_one").review, { decided: true, outcome: "earlier" },
+    "A finding accepted before decisions existed does not return as new work");
 });
 
 test("Findings: reused IDs and timestamps never join analysis generations or reloads", () => {
   const input = fixture();
-  input.doc.issues.push(issue("i_saved"));
-  input.assistantFindingLinks.issues.set("ai_one", "i_saved");
   const original = collectFindings(input).find(record => record.identity.id === "ai_one");
   input.assistantAnalysis = { ...input.assistantAnalysis };
   const newGeneration = collectFindings(input);
   assert.equal(findingExists(original.identity, input), false);
   assert.notEqual(newGeneration.find(record => record.identity.id === "ai_one").key, original.key);
-  assert.ok(newGeneration.some(record => record.identity.id === "i_saved"), "Old links are not applied across generations");
-  assert.equal(newGeneration.find(record => record.identity.id === "ai_one").saved, true);
   input.documentSessionId++;
   assert.equal(collectFindings(input).some(record => record.ai), false, "Document replacement rejects the stale analysis");
-  input.assistantAnalysis = { ...input.assistantAnalysis, documentSessionId: input.documentSessionId };
-  input.assistantFindingLinks = null;
-  assert.ok(collectFindings(input).some(record => record.identity.id === "i_saved"), "Reload retains the real issue, not invented AI provenance");
-  const reloaded = collectFindings(input).find(record => record.identity.id === "ai_one");
-  assert.equal(reloaded.saved, true);
-  assert.equal(reloaded.issue, undefined, "Reload cannot reconstruct an issue link by title");
 });
 
 test("Findings: primary targets stay pinned when another same-title reference survives", () => {
@@ -186,13 +156,11 @@ test("Findings: duplicate IDs reject the complete target capture without choosin
 test("Findings: saved AI records without analysis metadata stay visible and honestly unscoped", () => {
   const input = fixture();
   input.assistantAnalysis = null;
-  input.assistantFindingLinks = null;
   delete input.doc.findingAnalysis;
   const records = collectFindings(input).filter(record => record.ai);
   assert.equal(records.length, 2);
   for (const record of records) {
-    assert.equal(record.saved, true);
-    assert.equal(record.status, "Open");
+    assert.equal(record.review.decided, false);
     assert.deepEqual(record.scenarioIds, []);
     assert.equal(findingExists(record.identity, input), true);
     assert.equal(findingScenarioLabel(record, input.doc), "No scenario assigned");
