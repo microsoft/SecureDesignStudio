@@ -154,7 +154,7 @@ export function ProcessNode({ id, data, selected }: NodeProps) {
         <span>{d.scopeLabel}</span>
       </div>
       {!!(d.commentActive || d.commentResolved || d.issueActive || d.issueResolved) && (
-        <div className="ps-node-badges nodrag nopan" role="group" aria-label="Node comments and issues">
+        <div className="ps-node-badges nodrag nopan" role="group" aria-label="Node comments and findings">
           <CommentBadges active={d.commentActive ?? 0} resolved={d.commentResolved ?? 0} />
           <IssueBadges active={d.issueActive ?? 0} resolved={d.issueResolved ?? 0} />
         </div>

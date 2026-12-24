@@ -3,54 +3,81 @@ import { useStore } from "../store";
 import { useUiShell } from "../uiShell";
 import { reviewElementExists, useReviewNavigation, type ReviewSource } from "../reviewNavigation";
 import {
-  collectFindings, DEFAULT_FINDINGS_FILTER, filterFindings, findingKey, findingHasCategory,
-  findingScenarioLabel, findingsInCell, FINDING_SOURCES, STRIDE_CATEGORIES,
-  type Finding, type FindingCell, type FindingsFilter,
+  collectFindings, DEFAULT_FINDINGS_FILTER, filterFindings, findingKey, findingHasCategory, findingRef,
+  findingScenarioLabel, findingSections, findingsInCell, FINDING_SOURCES, groupFindings, isDecidable, STRIDE_CATEGORIES,
+  type Finding, type FindingCell, type FindingEntry, type FindingsFilter, type FindingsView,
 } from "../findingsView";
-import { ISSUE_NOT_EVALUATED_LABELS } from "../types";
+import { decisionSummary, OUTCOME_LABELS, type DecisionInput } from "../reviewDecisions";
+import { ISSUE_NOT_EVALUATED_LABELS, type FindingSeverity, type ReviewOutcome } from "../types";
 import { formatGuidanceReferences } from "../aiDesignGuidance";
-import { workItemFromFinding } from "../workItems";
-import { WORK_ITEM_TYPES, isWorkItemType } from "../../shared/adoContract";
 import { safeNavigationHref } from "../urlSafety";
-import { useAiProvider } from "../aiProvider";
+import { AddThreatNote } from "./AddThreatNote";
+import { DecisionForm, SeveritySelect, severityLabel } from "./FindingDecision";
+import { IssueEditor, reviewStateLabel } from "./IssueRow";
 
 const sourceLabel = (finding: Finding) =>
   FINDING_SOURCES.find(source => source.id === finding.source)?.label ?? "Source not recorded";
 const categoryLabel = (id: string) => STRIDE_CATEGORIES.find(category => category.id === id)?.label ?? id;
 const sourceFor = (finding: Finding): ReviewSource =>
   ({ kind: "unified-finding", id: finding.key, identity: finding.identity });
+const decisionFor = (finding: Finding) => finding.ai?.decision ?? finding.issue?.decision;
+const elementNoun = (members: readonly Finding[]) => {
+  const kinds = new Set(members.map(member => member.target?.kind));
+  return kinds.size > 1 ? "elements" : kinds.has("edge") ? "flows" : kinds.has("node") ? "nodes" : "elements";
+};
+const VIEW_LABELS: Record<FindingsView, string> = { untriaged: "Needs triage", triaged: "Triaged" };
+const OUTCOMES: readonly ReviewOutcome[] = ["fix", "accept-risk", "not-an-issue"];
 
 export function FindingsPanel() {
   const store = useStore();
-  const { pending } = useAiProvider();
   const { doc, assistantAnalysis, documentSessionId, collab } = store;
   const shell = useUiShell();
-  const { visitFinding, visitElement, visitRecord } = useReviewNavigation();
+  const { visitFinding, visitElement, visitRecord, advanceFinding } = useReviewNavigation();
   const [filter, setFilter] = useState<FindingsFilter>({ ...DEFAULT_FINDINGS_FILTER });
   const [cell, setCell] = useState<FindingCell | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [hideZeros, setHideZeros] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [form, setForm] = useState<{ key: string; outcome: ReviewOutcome } | null>(null);
+  const formTrigger = useRef<HTMLButtonElement | null>(null);
+  const [owner, setOwner] = useState("");
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  // Set when one element of a grouped rule is opened on its own; otherwise a decision covers the group.
+  const [individual, setIndividual] = useState<string | null>(null);
+  // Visited editors stay mounted so unsent text survives moving between findings.
+  const [openedIssues, setOpenedIssues] = useState<readonly string[]>([]);
   const [selectedFindingKey, setSelectedFindingKey] = useState<string | null>(null);
   const errorElement = useRef<HTMLParagraphElement>(null);
   const resultsHeading = useRef<HTMLHeadingElement>(null);
   const detailHeading = useRef<HTMLHeadingElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const readingPlaces = useRef(new Map<string, { content: number; chrome: number }>());
-  const saves = useRef(new Map<string, string>());
   const session = `${documentSessionId}:${collab.room ?? ""}`;
   const previousSession = useRef(session);
-  const classificationId = useId();
+  const ratingId = useId();
   const cardDescriptionId = useId();
   const records = useMemo(() => collectFindings(store), [
-    doc, documentSessionId, store.assistantFindings, assistantAnalysis, store.assistantFindingLinks,
+    doc, documentSessionId, store.assistantFindings, assistantAnalysis,
   ]);
   const missingScope = filter.scope.startsWith("scenario:")
     && !doc.scenarios.some(scenario => `scenario:${scenario.id}` === filter.scope);
   const base = useMemo(() => missingScope ? [] : filterFindings(records, filter, store.activeScenarioId),
     [records, filter, store.activeScenarioId, missingScope]);
   const shown = useMemo(() => findingsInCell(base, cell), [base, cell]);
+  const sections = useMemo(() => findingSections(shown, filter.view), [shown, filter.view]);
+  // What Next steps through: one stop per decision, in the order shown.
+  const queue = useMemo(() => sections.flatMap(section => section.entries)
+    .filter(entry => isDecidable(entry.members[0])), [sections]);
+  const viewCount = (view: FindingsView) => missingScope ? 0
+    : groupFindings(filterFindings(records, { ...filter, view }, store.activeScenarioId).filter(isDecidable)).length;
+  const counts: Record<FindingsView, number> = { untriaged: viewCount("untriaged"), triaged: viewCount("triaged") };
   const detail = shell.findingDetail && records.find(record => record.key === findingKey(shell.findingDetail!));
+  const detailIndex = detail ? queue.findIndex(entry => entry.members.some(member => member.key === detail.key)) : -1;
+  const detailEntry: FindingEntry | undefined = detailIndex >= 0 ? queue[detailIndex] : undefined;
+  const wholeGroup = !!detail && !!detailEntry && detailEntry.members.length > 1 && individual !== detail.key;
+  const detailMembers = detail ? wholeGroup ? detailEntry!.members : [detail] : [];
+  const notEvaluated = doc.issues.filter(issue => issue.kind && issue.notEvaluatedReason).length;
   const readingKey = shell.findingDetail ? findingKey(shell.findingDetail) : "list";
   useEffect(() => {
     const target = records.find(finding => finding.key === selectedFindingKey)?.target;
@@ -90,16 +117,34 @@ export function FindingsPanel() {
     setCollapsed(false);
     setHideZeros(false);
     setError("");
+    setNotice("");
+    setForm(null);
+    setExpanded(new Set());
+    setIndividual(null);
+    setOpenedIssues([]);
     setSelectedFindingKey(null);
-    saves.current.clear();
     readingPlaces.current.clear();
   }, [session]);
-  useLayoutEffect(() => { setError(""); }, [shell.findingDetail]);
+  const request = shell.reviewNavigation.request;
+  useLayoutEffect(() => {
+    if (request?.kind !== "triage" || request.session !== session) return;
+    setFilter({ scope: `scenario:${request.scenarioId}`, source: "ai", query: "", view: "untriaged" });
+    setCell(null);
+    setNotice("");
+    setForm(null);
+  }, [request, session]);
+  useLayoutEffect(() => { setError(""); setForm(null); }, [shell.findingDetail]);
+  const detailIssueId = detail?.issue?.id;
+  useLayoutEffect(() => {
+    if (detailIssueId) setOpenedIssues(current => current.includes(detailIssueId) ? current : [...current, detailIssueId]);
+  }, [detailIssueId]);
 
   const updateFilter = (patch: Partial<FindingsFilter>) => {
     shell.endReviewNavigation();
     setFilter(current => ({ ...current, ...patch }));
     setCell(null);
+    setForm(null);
+    setNotice("");
   };
   const revealResults = () => {
     const heading = resultsHeading.current;
@@ -119,7 +164,7 @@ export function FindingsPanel() {
   };
   const visitTarget = (finding: Finding, trigger: HTMLButtonElement, target = finding.target) => {
     if (target) visitElement(target, {
-      trigger, source: sourceFor(finding), openProperties: true, scenarioIds: finding.scenarioIds,
+      trigger, source: sourceFor(finding), scenarioIds: finding.scenarioIds,
     });
   };
   const focusCard = (finding: Finding, trigger: HTMLButtonElement) => {
@@ -135,168 +180,230 @@ export function FindingsPanel() {
       {finding.targetLabel} <span>/ {finding.target.kind === "edge" ? "flow" : finding.target.kind}</span>
     </button>
   ) : <p className="ps-findings-muted">{finding.targetLabel}</p>;
-  const badges = (finding: Finding) => <div className="ps-finding-badges">
-    {finding.ai && <span>{finding.ai.severity}</span>}
-    <span>{finding.status}</span>
+  const badges = (finding: Finding, severity: FindingSeverity | undefined) => <div className="ps-finding-badges">
+    {severity ? <span className={`is-${severity}`}>{severityLabel(severity)}</span>
+      : finding.section === "concern" && <span>Not rated</span>}
+    {finding.review.decided && <span>{finding.deviation ? finding.deviation.status : reviewStateLabel(finding.review)}</span>}
   </div>;
   const tags = (finding: Finding) => <div className="ps-finding-tags">
     {(finding.mappings.length ? finding.mappings.map(mapping => mapping.category) : ["U"]).map(category =>
       <span key={category}>STRIDE <strong>{categoryLabel(category)}</strong></span>)}
   </div>;
-  const metadata = (finding: Finding) => <div className="ps-finding-meta">
+  const metadata = (finding: Finding, group = false) => <div className="ps-finding-meta">
     <span>{sourceLabel(finding)}</span>
-    <span>{finding.saved ? "Saved" : "Session-only \u00b7 Not saved"}</span>
-    <span>{findingScenarioLabel(finding, doc)}</span>
-    <code>{finding.identity.id}</code>
+    {finding.issue?.kind && finding.issue.notEvaluatedReason && <span className="ps-issue-evaluation">
+      {ISSUE_NOT_EVALUATED_LABELS[finding.issue.notEvaluatedReason]}</span>}
+    {finding.notReported && <span>Not reported by the latest analysis of this scenario</span>}
+    {!group && <><span>{findingScenarioLabel(finding, doc)}</span><code>{finding.identity.id}</code></>}
   </div>;
 
-  const createIssue = (finding: Finding) => {
-    const { ai, identity } = finding;
-    const links = store.assistantFindingLinks;
-    if (!ai || identity.kind !== "ai") return;
-    if ((links?.analysis === identity.analysis && links.documentSessionId === documentSessionId && links.issues.has(ai.id))
-      || saves.current.has(finding.key)) return;
-    const target = ai.issueReference;
-    if (identity.analysis !== assistantAnalysis || !target || target.kind === "boundary"
-      || identity.documentSessionId !== documentSessionId || !reviewElementExists(doc, target)
-      || (identity.analysis && !doc.scenarios.some(scenario => scenario.id === identity.analysis!.scenarioId))) {
-      setError("The original analysis, scenario or issue target is no longer available. Re-analyze before creating an issue.");
+  const afterRender = (work: () => void) => root.current?.ownerDocument.defaultView?.requestAnimationFrame(() => {
+    if (root.current?.getClientRects().length) work();
+  });
+  const focusEntry = (key: string | undefined) => afterRender(() => {
+    const card = [...root.current!.querySelectorAll<HTMLElement>("[data-finding-entry]")]
+      .find(row => row.dataset.findingEntry === key);
+    const control = card?.querySelector<HTMLElement>(".ps-finding-card-main:not(:disabled), [data-finding-details]");
+    control?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    (control ?? resultsHeading.current)?.focus({ preventScroll: true });
+  });
+  const openDetail = (finding: Finding, trigger: HTMLElement, single: boolean) => {
+    setNotice("");
+    setIndividual(single ? finding.key : null);
+    visitFinding(finding.identity, trigger);
+  };
+  const advance = (finding: Finding, single = false) => {
+    setIndividual(single ? finding.key : null);
+    advanceFinding(finding.identity);
+  };
+
+  // Applies one review action, then moves to the next decision instead of leaving a gap.
+  const applyReview = (members: readonly Finding[], message: string, action: () => void) => {
+    const at = queue.findIndex(entry => entry.members.some(member => member.key === members[0].key));
+    const entry = at >= 0 ? queue[at] : undefined;
+    const remaining = entry?.members.filter(member => !members.includes(member)) ?? [];
+    const following = remaining.find(member => entry!.members.indexOf(member) > entry!.members.indexOf(members[0])) ?? remaining[0];
+    try {
+      action();
+    } catch (cause) {
+      setNotice("");
+      setError(cause instanceof Error ? cause.message : "Could not update the finding.");
       return;
     }
+    setForm(null);
+    setError("");
+    setNotice(message);
+    if (!detail) focusEntry(remaining.length ? entry!.key : (queue[at + 1] ?? queue[at - 1])?.key);
+    else if (following) advance(following, true);
+    else if (queue[at + 1]) advance(queue[at + 1].members[0]);
+    else showList();
+  };
+  const decide = (members: readonly Finding[], input: DecisionInput) => {
+    const scope = members.length > 1 ? ` for ${members.length} ${elementNoun(members)}` : "";
+    if (input.outcome === "accept-risk") setOwner(input.owner.trim());
+    applyReview(members, input.outcome === "fix" ? `${input.workItemType} added to Work${scope}. Undo reverses this decision.`
+      : `${input.outcome === "accept-risk" ? "Risk accepted" : "Marked as not an issue"}${scope}. Undo reverses this decision.`,
+    () => store.decideFindings(members.map(findingRef), input));
+  };
+  const reopen = (members: readonly Finding[]) => {
+    const at = queue.findIndex(entry => entry.members.includes(members[0]));
     try {
-      const created = store.addIssue(target.kind, target.id, identity.analysis ? [identity.analysis.scenarioId] : [], ai.title,
-        `${ai.rationale}\n\nRecommended action: ${ai.recommendation}${formatGuidanceReferences(ai.guidanceReferences)}`,
-        undefined, ai.guidanceReferences);
-      saves.current.set(finding.key, created.id);
-      store.setAssistantFindingLinks(current => ({
-        analysis: identity.analysis, documentSessionId,
-        issues: new Map(current?.analysis === identity.analysis && current.documentSessionId === documentSessionId
-          ? current.issues : []).set(ai.id, created.id),
-      }));
-      store.updateFinding(ai.id, { accepted: true });
+      store.reopenFindings(members.map(findingRef));
       setError("");
-      detailHeading.current?.ownerDocument.defaultView?.requestAnimationFrame(() => detailHeading.current?.focus({ preventScroll: true }));
+      setNotice("Moved back to Needs triage. The earlier decision is kept for reference.");
+      if (!detail) focusEntry((queue[at + 1] ?? queue[at - 1])?.key);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not create an issue from this finding.");
+      setError(cause instanceof Error ? cause.message : "Could not reopen the finding.");
     }
   };
-
-  const changeFinding = (id: string, patch: Parameters<typeof store.updateFinding>[1]) => {
+  const rate = (members: readonly Finding[], severity: FindingSeverity | undefined, entryKey?: string) => {
     try {
-      store.updateFinding(id, patch);
+      store.rateFindings(members.map(findingRef), severity);
       setError("");
+      if (entryKey) focusEntry(entryKey);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not update the finding.");
+      setError(cause instanceof Error ? cause.message : "Could not rate the finding.");
     }
   };
+  const deleteAuthored = (finding: Finding, trigger: HTMLButtonElement) => {
+    if (!finding.issue || finding.issue.kind) return;
+    if (!(trigger.ownerDocument.defaultView ?? window).confirm("Delete this finding and its replies?")) return;
+    const { id } = finding.issue;
+    applyReview([finding], "Finding deleted. Undo restores it.", () => store.deleteIssue(id));
+  };
 
-  const restoreActionFocus = (finding: Finding, trigger: HTMLButtonElement) => {
-    const index = shown.findIndex(item => item.key === finding.key);
-    const next = index >= 0 ? shown[index + 1] ?? shown[index - 1] : undefined;
-    trigger.ownerDocument.defaultView?.requestAnimationFrame(() => {
-      if (!root.current?.getClientRects().length) return;
-      if (trigger.isConnected && trigger.getClientRects().length && !trigger.disabled) {
-        trigger.focus({ preventScroll: true });
-        return;
-      }
-      const row = [...root.current.querySelectorAll<HTMLElement>(".ps-finding-card")]
-        .find(row => row.dataset.reviewId === next?.key);
-      const control = row?.querySelector<HTMLElement>("[data-review-focus]:not(:disabled), [data-finding-details]");
-      control?.scrollIntoView({ block: "nearest", inline: "nearest" });
-      (control ?? resultsHeading.current)?.focus({ preventScroll: true });
+  const workItemFor = (finding: Finding) => doc.workItems.find(item => item.id === finding.workItemId);
+  const reviewNote = (members: readonly Finding[]) => {
+    const [finding] = members;
+    const decision = decisionFor(finding);
+    if (finding.review.note) return <p className="ps-finding-note">{finding.review.note}
+      {decision?.reason && ` Reason given: ${decision.reason}`}</p>;
+    if (finding.similar?.decision) return <p className="ps-finding-note">
+      Similar to {"\u201c"}{finding.similar.title}{"\u201d"}, which you decided: {OUTCOME_LABELS[finding.similar.decision.outcome]}.
+      {" "}Check that it is the same problem before you reuse that decision.</p>;
+    if (finding.review.decided && decision) return <p className="ps-finding-note ps-finding-decided">{decisionSummary(decision)}</p>;
+    return null;
+  };
+  const decisionActions = (members: readonly Finding[], place: string) => {
+    const [finding] = members;
+    if (!isDecidable(finding)) return null;
+    const all = members.length > 1 ? ` all ${members.length}` : "";
+    const workItem = workItemFor(finding);
+    const canKeep = members.every(member => {
+      const decision = decisionFor(member);
+      return !member.review.decided && decision && (decision.outcome !== "fix" || workItemFor(member));
     });
-  };
-  const toggleReviewStatus = (finding: Finding, trigger: HTMLButtonElement) => {
-    try {
-      if (finding.ai) store.updateFinding(finding.ai.id, { status: finding.ai.status === "Active" ? "Resolved" : "Active" });
-      else if (finding.issue) store.setIssueStatus(finding.issue.id, finding.issue.status === "Active" ? "Resolved" : "Active");
-      else throw new Error("Review status cannot be changed for this source.");
-      setError("");
-      restoreActionFocus(finding, trigger);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not update the finding.");
-    }
-  };
-  const deleteReviewRecord = (finding: Finding, trigger: HTMLButtonElement) => {
-    const owner = trigger.ownerDocument.defaultView ?? window;
-    if (!owner.confirm(finding.ai
-      ? "Delete this finding? Issues and work items already created from it will be kept."
-      : "Delete this issue and its replies?")) return;
-    try {
-      if (finding.ai) store.deleteFinding(finding.ai.id);
-      else if (finding.issue) store.deleteIssue(finding.issue.id);
-      else throw new Error("This source does not support deleting its record.");
-      setError("");
-      if (detail?.key === finding.key) showList();
-      restoreActionFocus(finding, trigger);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not delete the finding.");
-    }
-  };
-  const lifecycleActions = (finding: Finding) => (finding.ai || finding.issue) && <>
-    <button type="button" disabled={!!finding.ai && pending > 0}
-      onClick={event => toggleReviewStatus(finding, event.currentTarget)}>
-      {finding.status === "Resolved" ? "Reopen" : "Resolve"}
-    </button>
-    <button type="button" className="ps-danger" disabled={!!finding.ai && pending > 0}
-      onClick={event => deleteReviewRecord(finding, event.currentTarget)}>Delete</button>
-  </>;
-
-  const aiActions = (finding: Finding) => {
-    const ai = finding.ai;
-    if (!ai) return null;
-    const target = ai.issueReference;
-    const accepted = store.acceptedFindingIds.has(ai.id);
-    const canSave = !!target && reviewElementExists(doc, target)
-      && (!assistantAnalysis || doc.scenarios.some(scenario => scenario.id === assistantAnalysis.scenarioId));
     return <>
-      <div className="ps-finding-actions">
-        <button type="button" className="ps-finding-primary"
-          disabled={!!finding.savedIssueId || accepted || !canSave}
-          onClick={() => createIssue(finding)}>{finding.issue ? "Issue created" : "Create issue"}</button>
-        {finding.issue && <span role="status">Issue <code>{finding.issue.id}</code>. Linked once to this analysis.</span>}
-      </div>
-      {finding.savedIssueId && !finding.issue && <p role="status">
-        The previously created issue is no longer available. It has not been recreated or replaced by another record.
-      </p>}
-      {!canSave && <p className="ps-findings-muted">Creating an issue requires the original node or flow and any recorded analysis scenario to remain available.</p>}
-      {accepted && !finding.savedIssueId && <p className="ps-findings-muted">Marked accepted in the saved review. A linked issue or Work item ID is not recorded here.</p>}
-      <details className="ps-assistant-work-classification">
-        <summary>Work item actions</summary>
-        <fieldset disabled={accepted || pending > 0}>
-          <legend>Individual finding classification</legend>
-          <label htmlFor={`${classificationId}-type`}>Work item type</label>
-          <select id={`${classificationId}-type`} value={ai.workItemType ?? ""} onChange={event => {
-            const value = event.target.value;
-            if (value === "" || isWorkItemType(value)) changeFinding(ai.id, { workItemType: value || undefined });
-          }}>
-            <option value="">Not set</option>
-            {WORK_ITEM_TYPES.map(type => <option key={type} value={type}>{type}</option>)}
-          </select>
-          <label htmlFor={`${classificationId}-weakness`}>Weakness Type</label>
-          <input id={`${classificationId}-weakness`} value={ai.weaknessType ?? ""} placeholder="Optional (blank allowed)"
-            onChange={event => {
-              const weaknessType = event.target.value || undefined;
-              changeFinding(ai.id, { weaknessType });
-            }} />
-          <p>These choices copy into a new pending Work item. Type and Severity are required for Bugs and Tasks; Weakness Type may be blank.</p>
-        </fieldset>
-        <button type="button" disabled={accepted} onClick={event => {
-          try {
-            const created = store.createWorkItem(workItemFromFinding(ai, assistantAnalysis));
-            store.updateFinding(ai.id, { accepted: true });
-            visitRecord({ kind: "work", id: created.id }, event.currentTarget, sourceFor(finding));
-          } catch (cause) {
-            setError(cause instanceof Error ? cause.message : "Could not create the work item.");
-          }
-        }}>Create work item</button>
-      </details>
+      {canKeep && <button type="button" className="ps-finding-primary"
+        onClick={() => applyReview(members, "Earlier decision kept.", () => store.keepFindingDecision(members.map(findingRef)))}>
+        Keep decision</button>}
+      {!finding.review.decided && members.length === 1 && finding.ai && finding.similar && <button type="button"
+        onClick={() => applyReview(members, "Earlier decision reused. The older wording was replaced.",
+          () => store.adoptFindingDecision(finding.ai!.id, finding.similar!.id))}>Same problem: reuse decision</button>}
+      {finding.review.decided
+        ? <button type="button" onClick={() => reopen(members)}>Reopen{all}</button>
+        : OUTCOMES.map(outcome => <button key={outcome} type="button" aria-expanded={form?.key === place && form.outcome === outcome}
+          onClick={event => {
+            formTrigger.current = event.currentTarget;
+            setNotice("");
+            setForm(current => current?.key === place && current.outcome === outcome ? null : { key: place, outcome });
+          }}>{OUTCOME_LABELS[outcome]}{outcome === "fix" ? all : ""}</button>)}
+      {workItem && <button type="button" onClick={event =>
+        visitRecord({ kind: "work", id: workItem.id }, event.currentTarget, sourceFor(finding))}>Open work item</button>}
     </>;
   };
+  const decisionForm = (members: readonly Finding[], place: string, severity: FindingSeverity | undefined) =>
+    form?.key === place && <DecisionForm key={form.outcome} outcome={form.outcome} count={members.length} severity={severity} owner={owner}
+      onSubmit={input => decide(members, input)}
+      onCancel={() => { setForm(null); afterRender(() => formTrigger.current?.focus({ preventScroll: true })); }} />;
+
+  const card = (entry: FindingEntry, sectionId: string, index: number) => {
+    const { members, severity } = entry;
+    const [finding] = members;
+    const group = members.length > 1;
+    const describedBy = `${cardDescriptionId}-${sectionId}-${index}`;
+    const sameReason = members.every(member => member.why === finding.why);
+    const heading = <div className="ps-finding-card-heading">
+      <span className="ps-finding-title">{finding.title}</span>
+      {badges(finding, severity)}
+    </div>;
+    const body = <>
+      {!sameReason ? <p>The details differ. Open each one to compare them.</p>
+        : finding.recorded.why ? <p><strong>Why:</strong> {finding.why}</p> : <p>{finding.found}</p>}
+      {finding.recorded.next && <p><strong>Next:</strong> {finding.next}</p>}
+      {tags(finding)}
+      {metadata(finding, group)}
+    </>;
+    return <li key={entry.key} data-finding-entry={entry.key}
+      className={`ps-finding-card${group ? " ps-finding-group" : ""}${selectedFindingKey === finding.key ? " ps-finding-card-selected" : ""}`}
+      data-review-kind="unified-finding" data-review-id={finding.key}
+      data-finding-id={finding.identity.id} data-finding-source={finding.source}>
+      {group ? <div className="ps-finding-group-main">
+        {heading}
+        <span className="ps-finding-place">{members.length} {elementNoun(members)}</span>
+        {body}
+        <details open={expanded.has(entry.key)} onToggle={event => {
+          const { open } = event.currentTarget;
+          setExpanded(current => {
+            if (current.has(entry.key) === open) return current;
+            const next = new Set(current);
+            if (open) next.add(entry.key); else next.delete(entry.key);
+            return next;
+          });
+        }}>
+          <summary>Show each of the {members.length} {elementNoun(members)}</summary>
+          <ul className="ps-finding-members">{members.map(member => <li key={member.key}
+            data-review-kind="unified-finding" data-review-id={member.key} data-finding-member={member.identity.id}>
+            <button type="button" className="ps-finding-place" data-review-focus aria-pressed={selectedFindingKey === member.key}
+              aria-label={`Focus finding: ${member.targetLabel}`}
+              disabled={!member.target || !reviewElementExists(doc, member.target)}
+              onClick={event => focusCard(member, event.currentTarget)}>{member.targetLabel}</button>
+            <button type="button" aria-label={`Details for ${member.targetLabel}`}
+              onClick={event => openDetail(member, event.currentTarget, true)}>Details</button>
+          </li>)}</ul>
+        </details>
+      </div> : <button type="button" className="ps-finding-card-main" data-review-focus
+        aria-label={`Focus finding: ${finding.title}`} aria-pressed={selectedFindingKey === finding.key}
+        aria-describedby={describedBy}
+        disabled={!finding.target || !reviewElementExists(doc, finding.target)}
+        title={finding.target && reviewElementExists(doc, finding.target)
+          ? `Focus ${finding.targetLabel}` : "No available diagram target; use Details to review this finding"}
+        onClick={event => focusCard(finding, event.currentTarget)}>
+        {heading}
+        <div id={describedBy}>
+          <span className="ps-finding-place">{finding.targetLabel}
+            {finding.target && <span> / {finding.target.kind === "edge" ? "flow" : finding.target.kind}</span>}
+          </span>
+          {body}
+        </div>
+      </button>}
+      {reviewNote(members)}
+      <div className="ps-allissues-actions ps-finding-card-actions">
+        <button type="button" data-finding-details
+          onClick={event => openDetail(finding, event.currentTarget, false)}>Details</button>
+        {decisionActions(members, entry.key)}
+        {sectionId === "unrated" && <SeveritySelect id={`${ratingId}-${finding.identity.id}`}
+          label={group ? `Severity for all ${members.length}` : "Severity"} value={severity}
+          onChange={value => rate(members, value, entry.key)} />}
+        {finding.deviation && <button type="button" onClick={event =>
+          visitRecord({ kind: "deviation", id: finding.deviation!.id }, event.currentTarget, sourceFor(finding))}>Explain</button>}
+      </div>
+      {decisionForm(members, entry.key, severity)}
+    </li>;
+  };
+  const otherView: FindingsView = filter.view === "untriaged" ? "triaged" : "untriaged";
+  const nothingWaiting = filter.view === "untriaged" && !queue.length && !cell && !filter.query.trim()
+    && filter.source === "all" && counts.triaged > 0;
+  const nextEntry = detailIndex >= 0 ? queue[detailIndex + 1] : queue[0];
 
   return <div className="ps-findings" ref={root} tabIndex={0} data-assistant-scroll="findings">
     {error && <p ref={errorElement} tabIndex={-1} role="alert">{error}</p>}
+    <p className={notice ? "ps-finding-notice" : undefined} role="status" data-finding-notice>{notice}</p>
     <div hidden={!!shell.findingDetail} data-findings-list>
+      <div className="ps-findings-views" role="group" aria-label="Findings view">
+        {(["untriaged", "triaged"] as const).map(view => <button key={view} type="button" aria-pressed={filter.view === view}
+          onClick={() => updateFilter({ view })}>{VIEW_LABELS[view]} ({counts[view]})</button>)}
+      </div>
       <div className="ps-findings-filters">
         <label>Scope<select aria-label="Findings scope" value={filter.scope} onChange={event => updateFilter({ scope: event.target.value })}>
           <option value="all">All scenarios</option>
@@ -309,11 +416,6 @@ export function FindingsPanel() {
           <option value="all">All sources</option>
           {FINDING_SOURCES.map(source => <option key={source.id} value={source.id}>{source.label}</option>)}
         </select></label>
-        <label>Status<select aria-label="Findings status" value={filter.status}
-          onChange={event => updateFilter({ status: event.target.value as FindingsFilter["status"] })}>
-          <option value="attention">Needs attention</option><option value="all">All statuses</option>
-          {(["Needs review", "Open", "Resolved"] as const).map(status => <option key={status}>{status}</option>)}
-        </select></label>
         <label>Search findings<input type="search" aria-label="Search findings" placeholder="Problem, element or ID" value={filter.query}
           onChange={event => updateFilter({ query: event.target.value })} /></label>
       </div>
@@ -321,6 +423,9 @@ export function FindingsPanel() {
         {store.activeScenario ? `Current scenario: ${store.activeScenario.name}` : "No current scenario is selected. Choose a scenario or All scenarios."}
       </p>}
       {missingScope && <p className="ps-findings-muted" role="status">The selected scenario no longer exists. Choose another scope; no scenario was substituted.</p>}
+      {notEvaluated > 0 && <p className="ps-issue-evaluation" role="status">
+        {notEvaluated} not re-evaluated across the model. A decision is a review record, not proof of a complete analysis.
+      </p>}
       <div className="ps-findings-section-heading">
         <h3>STRIDE evidence</h3>
         <div>
@@ -360,55 +465,38 @@ export function FindingsPanel() {
       </div>
       <div id="ps-finding-results">
         <div className="ps-findings-list-heading">
-          <h3 ref={resultsHeading} tabIndex={-1} data-findings-results>{cell ? "Matching findings" : "Findings"} ({shown.length})</h3>
-          <span>{cell ? `${shown.length} of ${base.length}` : base.length} unique in this scope</span>
+          <h3 ref={resultsHeading} tabIndex={-1} data-findings-results>
+            {cell ? "Matching findings" : VIEW_LABELS[filter.view]} ({queue.length})</h3>
+          <span>{shown.length}{cell ? ` of ${base.length}` : ""} {shown.length === 1 ? "finding" : "findings"} in this scope</span>
         </div>
         {cell && <div className="ps-findings-filter-chip">
           <span>STRIDE &middot; {categoryLabel(cell.category)} &middot; {FINDING_SOURCES.find(source => source.id === cell.source)?.label}</span>
           <button type="button" aria-label="Clear selected evidence count" onClick={() => selectCell(null)}>Clear</button>
         </div>}
-        {!shown.length ? <div className="ps-findings-empty" role="status">
+        {nothingWaiting ? <div className="ps-findings-empty" role="status">
+          <h3>Nothing left to triage</h3>
+          <p>{counts.triaged} triaged in this scope. This does not establish that the design is safe.</p>
+          {doc.workItems.length > 0 && <button type="button" onClick={event => shell.openInspector("work", event.currentTarget)}>Open Work</button>}
+        </div> : !shown.length && <div className="ps-findings-empty" role="status">
           <h3>No matching findings</h3>
           <p>Change the filters to see other records. This does not establish that the design was assessed or is safe.</p>
-        </div> : <ul className="ps-finding-list">{shown.map((finding, index) => <li key={finding.key}
-          className={`ps-finding-card${selectedFindingKey === finding.key ? " ps-finding-card-selected" : ""}`}
-          data-review-kind="unified-finding" data-review-id={finding.key}
-          data-finding-id={finding.identity.id} data-finding-source={finding.source ?? "unknown"}>
-          <button type="button" className="ps-finding-card-main" data-review-focus
-            aria-label={`Focus finding: ${finding.title}`} aria-pressed={selectedFindingKey === finding.key}
-            aria-describedby={`${cardDescriptionId}-${index}`}
-            disabled={!finding.target || !reviewElementExists(doc, finding.target)}
-            title={finding.target && reviewElementExists(doc, finding.target)
-              ? `Focus ${finding.targetLabel}` : "No available diagram target; use Details to review this finding"}
-            onClick={event => focusCard(finding, event.currentTarget)}>
-            <div className="ps-finding-card-heading">
-              <span className="ps-finding-title">{finding.title}</span>
-              {badges(finding)}
-            </div>
-            <div id={`${cardDescriptionId}-${index}`}>
-              <span className="ps-finding-place">{finding.targetLabel}
-                {finding.target && <span> / {finding.target.kind === "edge" ? "flow" : finding.target.kind}</span>}
-              </span>
-              <p><strong>Why:</strong> {finding.why}</p>
-              <p><strong>Next:</strong> {finding.next}</p>
-              {tags(finding)}
-              {metadata(finding)}
-            </div>
-          </button>
-          <div className="ps-allissues-actions ps-finding-card-actions">
-            <button type="button" data-finding-details
-              onClick={event => visitFinding(finding.identity, event.currentTarget)}>Details</button>
-            {lifecycleActions(finding)}
-            {finding.deviation && <button type="button" onClick={event =>
-              visitRecord({ kind: "deviation", id: finding.deviation!.id }, event.currentTarget, sourceFor(finding))}>Explain</button>}
-          </div>
-        </li>)}</ul>}
+        </div>}
+        {!shown.length && !!filter.query.trim() && counts[otherView] > 0 && <button type="button" className="ps-findings-link"
+          onClick={() => { shell.endReviewNavigation(); setFilter(current => ({ ...current, view: otherView })); }}>
+          Show {counts[otherView]} matching in {VIEW_LABELS[otherView]}</button>}
+        {sections.map(section => <section key={section.id} className="ps-finding-section" data-finding-section={section.id}
+          aria-labelledby={`${cardDescriptionId}-${section.id}`}>
+          <h4 id={`${cardDescriptionId}-${section.id}`}>{section.label} ({section.entries.length})</h4>
+          <ul className="ps-finding-list">{section.entries.map((entry, index) => card(entry, section.id, index))}</ul>
+        </section>)}
       </div>
       <details className="ps-findings-source-tools">
-        <summary>Source tools and authoring</summary>
+        <summary>Add a finding or open a source</summary>
+        {store.selection?.kind === "node" || store.selection?.kind === "edge"
+          ? <AddThreatNote targetKind={store.selection.kind} targetId={store.selection.id} />
+          : <p className="ps-findings-muted">Select a node or flow to add a threat note.</p>}
         <div className="ps-finding-actions">
           <button type="button" onClick={event => shell.openInspector("assistant", event.currentTarget)}>AI Assistant</button>
-          <button type="button" onClick={event => shell.openInspector("issues", event.currentTarget)}>Issues and threat notes</button>
           {doc.deviations.length > 0 && <button type="button" onClick={event => shell.openInspector("deviations", event.currentTarget)}>Deviation explanations</button>}
         </div>
       </details>
@@ -416,9 +504,33 @@ export function FindingsPanel() {
     {shell.findingDetail && (detail ? <article className="ps-finding-detail" data-finding-detail
       data-review-kind="unified-finding" data-review-id={detail.key} data-finding-id={detail.identity.id}>
       <h2 ref={detailHeading} tabIndex={-1} data-finding-detail-heading data-review-focus>{detail.title}</h2>
-      {badges(detail)}
+      {badges(detail, detail.severity)}
       {targetButton(detail)}
       {metadata(detail)}
+      {isDecidable(detail) && <div className="ps-finding-review" role="group" aria-label="Review decision">
+        {detailEntry && detailEntry.members.length > 1 && <>
+          <label className="ps-finding-scope"><input type="checkbox" checked={wholeGroup}
+            onChange={() => { setForm(null); setIndividual(wholeGroup ? detail.key : null); }} />
+            Apply to all {detailEntry.members.length} {elementNoun(detailEntry.members)} with this finding</label>
+          <details><summary>Show each of the {detailEntry.members.length} {elementNoun(detailEntry.members)}</summary>
+            <ul className="ps-finding-members">{detailEntry.members.map(member => <li key={member.key}>{targetButton(member)}</li>)}</ul>
+          </details>
+        </>}
+        {reviewNote(detailMembers)}
+        <div className="ps-finding-actions">
+          {decisionActions(detailMembers, "detail")}
+          <span className="ps-finding-step">
+            {detailIndex >= 0 && <span>{detailIndex + 1} of {queue.length}</span>}
+            <button type="button" disabled={!nextEntry} title={nextEntry ? undefined : "This is the last one in the list"}
+              onClick={() => { setNotice(""); advance(nextEntry!.members[0]); }}>Next</button>
+          </span>
+        </div>
+        {decisionForm(detailMembers, "detail", wholeGroup ? detailEntry!.severity : detail.severity)}
+        <SeveritySelect id={`${ratingId}-detail`} value={wholeGroup ? detailEntry!.severity : detail.severity}
+          label={wholeGroup ? `Severity for all ${detailEntry!.members.length}` : "Severity"}
+          emptyLabel={detail.ai ? "Use the AI rating" : "Not rated"} onChange={value => rate(detailMembers, value)} />
+        {detail.ai?.reviewSeverity && <p className="ps-findings-hint">You changed the severity. The AI rated it {severityLabel(detail.ai.severity)}.</p>}
+      </div>}
       {!shown.some(finding => finding.key === detail.key) && <p className="ps-findings-hint">
         This finding is outside the current list filters. Your filters have been kept.
       </p>}
@@ -438,9 +550,11 @@ export function FindingsPanel() {
         <p>Record ID: <code>{detail.identity.id}</code></p>
         {detail.issue?.notEvaluatedReason && <p>{ISSUE_NOT_EVALUATED_LABELS[detail.issue.notEvaluatedReason]}</p>}
         {detail.ai && detail.identity.kind === "ai" && detail.identity.analysis && <>
-          <p>Analysis snapshot: {detail.identity.analysis.scenarioName}. {new Date(detail.identity.analysis.createdAt).toLocaleString()}.</p>
-          <p>Rationale and recommendation are retained AI suggestions, not updated by later model or issue edits.</p>
-          <p>{detail.identity.analysis.answer || "No analysis summary was returned."}</p>
+          <p>Analysis snapshot: {detail.ai.analyzed?.scenarioName ?? detail.identity.analysis.scenarioName}. {
+            new Date(detail.ai.analyzed?.at ?? detail.identity.analysis.createdAt).toLocaleString()}.</p>
+          <p>Rationale and recommendation are retained AI suggestions, not updated by later model edits.</p>
+          {(!detail.ai.analyzed || detail.ai.analyzed.at === detail.identity.analysis.createdAt)
+            && <p>{detail.identity.analysis.answer || "No analysis summary was returned."}</p>}
           {detail.ai.references.length > 0 && <ul>{detail.ai.references.map((reference, index) =>
             <li key={`${reference.kind}:${reference.id}:${index}`}>
               {reference.label || "Unnamed reference"}: {reference.kind} <code>{reference.id}</code>
@@ -464,14 +578,9 @@ export function FindingsPanel() {
           View {reference.label || reference.id} ({reference.kind})
         </button>)}
       </div>}
-      {aiActions(detail)}
       <div className="ps-finding-actions">
-        {lifecycleActions(detail)}
-        {detail.issue && <>
-          <button type="button" onClick={event => visitRecord({ kind: "issue", id: detail.issue!.id }, event.currentTarget, sourceFor(detail))}>
-            Edit issue and replies
-          </button>
-        </>}
+        {detail.issue && !detail.issue.kind && <button type="button" className="ps-danger"
+          onClick={event => deleteAuthored(detail, event.currentTarget)}>Delete</button>}
         {detail.deviation && <>
           <button type="button" onClick={event => visitRecord({ kind: "deviation", id: detail.deviation!.id }, event.currentTarget, sourceFor(detail))}>
             Explain and view source details
@@ -484,5 +593,13 @@ export function FindingsPanel() {
       <p>No other record was substituted. Return to the list to review the remaining findings.</p>
       <button type="button" onClick={showList}>Findings list</button>
     </div>)}
+    {openedIssues.map(id => {
+      const issue = doc.issues.find(issue => issue.id === id);
+      return issue && <section key={id} className="ps-finding-editor" hidden={detailIssueId !== id}
+        aria-label="Text and discussion" data-finding-editor={id}>
+        <h3>Text and discussion</h3>
+        <IssueEditor issue={issue} />
+      </section>;
+    })}
   </div>;
 }

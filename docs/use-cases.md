@@ -93,8 +93,8 @@ flowchart LR
 | UC-06 | Describe how each flow is secured | Author | Inspector **Properties** for a flow |
 | UC-07 | Describe data, classification and retention | Author | **Model > Data Elements**, flow and node **Privacy** |
 | UC-08 | Reuse components across scenarios and walk the call order | Author | Scenario membership, **View > Sequence** |
-| UC-09 | Analyze the model and triage findings | Reviewer | **Review > Analyze**, **Review > Issues**, **Review > Findings** |
-| UC-10 | Record discussion and authored threat notes | Reviewer | **Review > Comments**, **Add threat note** |
+| UC-09 | Analyze the model and triage findings | Reviewer | **Review > Analyze**, **Review > Findings** |
+| UC-10 | Record discussion and authored threat notes | Reviewer | **Review > Review Comment**, **Add threat note** |
 | UC-11 | Review evidence-backed deviations | Reviewer | **Review > Deviations** |
 | UC-12 | Track follow-up work and hand it to Azure DevOps | Reviewer | **Model > Work Items**, Work inspector tab |
 | UC-13 | Compare the model with a previous revision | Reviewer | **File > Compare to previous**, **Review > Changes** |
@@ -215,9 +215,9 @@ flowchart LR
 - **Preconditions:** A model with nodes or flows to review.
 - **Main flow:**
   1. The reviewer chooses **Review > Analyze**. Local rules run across the whole document, not only the visible scenario.
-  2. **Review > Issues** lists saved issues. **Review > Findings** brings together analyzer rules, saved notes/issues, service-model deviations and retained AI findings with scope/source/status filters and a STRIDE evidence table. The reviewer opens a finding to inspect its evidence and locate its target.
-  3. The author corrects the model and the reviewer runs Analyze again. Still-triggered findings keep their status and replies; fixed ones are removed.
-  4. The reviewer resolves findings they accept, or replies to discuss them.
+  2. **Review > Findings** brings together analyzer rules, saved notes, service-model deviations and retained AI findings. The reviewer can preview an exact diagram target without leaving the STRIDE review queue.
+  3. The author corrects the model and the reviewer runs Analyze again. Changed evidence returns to **Needs triage**; unchanged decisions and replies are retained.
+  4. The reviewer chooses **Fix**, **Accept risk**, or **Not an issue**. Fix creates linked Work; deviations retain their explanation-only workflow.
 - **Alternatives:** A rule or required definition is unavailable; the finding is kept and labeled **Not re-evaluated** rather than cleared. A Custom Library adds required-field or GUID checks.
 - **Outcome:** A reconciled, reviewable list of findings.
 - **Does not establish:** A clean Analyze run or zero STRIDE count does not mean the design is secure or compliant. Category labels organize evidence, not verified threats. Resolution records a decision, not a fix.
@@ -229,7 +229,7 @@ flowchart LR
 - **Main flow:**
   1. The reviewer adds a comment, which belongs to the current scenario, and others reply.
   2. For a threat the reviewer wants to track, they choose **Add threat note** with an optional justification. It is stored as an issue that Analyze never alters.
-  3. **Review > Comments** and **Review > Issues** show everything in one place.
+  3. **Review > Review Comment** retains discussions alongside generated review outputs. Authored threat notes appear in **Findings**.
 - **Outcome:** Discussion and authored threats saved with the model.
 - **Does not establish:** A threat note is a review concern, not an observed vulnerability.
 
@@ -250,7 +250,7 @@ flowchart LR
 - **Goal:** Turn review outcomes into reviewed, tracked work.
 - **Preconditions:** Findings or review decisions to act on.
 - **Main flow:**
-  1. The reviewer creates a work item, by hand or with **Create work item** from an AI finding.
+  1. The reviewer creates a work item by hand or chooses **Fix** on a finding and selects Bug or Task.
   2. The reviewer sets name, description, type (Bug or Task), severity and optional weakness type, then chooses **Accept**.
   3. The reviewer exports **ADO CSV** or the **ADO Excel template** for bulk import.
 - **Alternatives:** In an ADO-enabled build, the reviewer signs in and explicitly submits accepted items. The browser journal and item's Link block unsafe resubmission. An ambiguous creation result needs reconciliation before retrying; the journal is not a duplicate guarantee across browsers or cleared storage.
@@ -322,7 +322,7 @@ flowchart LR
 - **Main flow:**
   1. With **File > Design with AI**, the author describes a system in prose. SDS proposes a diagram, and the author applies it as one undoable change.
   2. In the Design Assistant, the reviewer asks questions (Chat) or runs **AI Analysis**, which returns findings with suggested severities.
-  3. The reviewer turns accepted findings into issues or work items.
+  3. The reviewer triages findings; **Fix** links the follow-up work to its source.
 - **Alternatives:** **Simulate breach** takes the highest-severity AI finding (requesting an analysis first if needed), builds a path of up to five connected flows near it, and animates that path with suggested mitigations. The path is assembled locally, so it may differ from the AI description. With no flows, referenced nodes can still be shown; with no displayable steps, it asks for a connected flow. See [Simulate a breach path](user-guide.md#simulate-a-breach-path).
 - **Outcome:** Drafts and suggestions that a person accepts or rejects.
 - **Does not establish:** AI output is not approval, evidence or a vulnerability scan. Review requests send scenario context to the selected provider; design requests also send the prompt, recent conversation and available catalog choices. Starting a simulation from existing findings does not send another request.

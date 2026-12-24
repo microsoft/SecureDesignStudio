@@ -90,6 +90,10 @@ test("AI providers: shared selection, readiness, request routing, persistence an
     await page.getByRole("button", { name: "Review", exact: true }).click();
     await page.getByRole("menuitem", { name: "AI Assistant", exact: true }).click();
     const analysis = page.locator(".ps-assistant");
+    const returnToLauncher = async () => {
+      await page.getByRole("tabpanel", { name: /^Review Comment\b/ }).waitFor();
+      await page.getByRole("tab", { name: "AI Assistant", exact: true }).click();
+    };
     const selection = analysis.getByLabel("AI provider", { exact: true });
     await until(async () => await selection.inputValue() === "claude", "launcher default applied");
     assert.equal(await selection.locator('option[value="azure"]').isDisabled(), true);
@@ -111,10 +115,11 @@ test("AI providers: shared selection, readiness, request routing, persistence an
     await until(() => posts.length === 1, "review sent");
     assert.equal(posts[0].provider, "openai-compatible");
     assert.equal(posts[0].mode, "analyze");
-    await analysis.getByRole("tab", { name: "Chat", exact: true }).click();
+    await returnToLauncher();
+    await analysis.getByRole("button", { name: "Chat", exact: true }).click();
     await analysis.getByLabel("Ask about this model", { exact: true }).fill("Synthetic chat request");
     await analysis.getByRole("button", { name: "Send question", exact: true }).click();
-    await analysis.getByText("Synthetic review.", { exact: true }).waitFor();
+    await analysis.locator("#ps-inspector-panel-chat").getByText("Synthetic review.", { exact: true }).waitFor();
     assert.equal(posts[1].provider, "openai-compatible");
     assert.equal(posts[1].mode, "chat");
     const designer = analysis.locator(".ps-assistant-design");
@@ -131,7 +136,7 @@ test("AI providers: shared selection, readiness, request routing, persistence an
       await designer.getByLabel("What would you like to design or change?").fill(text);
     };
     await openDesign();
-    assert.equal(await analysis.getByRole("tab", { name: "Design with AI", exact: true }).getAttribute("aria-selected"), "true");
+    assert.equal(await analysis.getByRole("button", { name: "Design with AI", exact: true }).getAttribute("aria-pressed"), "true");
     assert.equal(await analysis.getByText("Other provider setup").count(), 0);
     assert.equal(await selection.inputValue(), "openai-compatible");
     await selection.selectOption("claude");
@@ -175,7 +180,7 @@ test("AI providers: shared selection, readiness, request routing, persistence an
     await page.getByRole("button", { name: "Review", exact: true }).click();
     await page.getByRole("menuitem", { name: "AI Assistant", exact: true }).click();
     await until(async () => await selection.inputValue() === "codex", "local preference restored");
-    await analysis.getByRole("tab", { name: "AI Analysis", exact: true }).click();
+    await analysis.getByRole("button", { name: "AI Analysis", exact: true }).click();
     const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), autosaveKey);
     assert.equal(JSON.stringify(saved.doc).includes('"provider"'), false, "Provider choice stays outside the model");
     readinessError = true;
@@ -196,7 +201,7 @@ test("AI providers: shared selection, readiness, request routing, persistence an
     assert.deepEqual(await model.locator("option").allTextContents(), ["GitHub Copilot default", "Example One", "Example Two"]);
     await model.selectOption("example-2");
     await page.setViewportSize({ width: 1024, height: 768 });
-    await analysis.getByRole("tab", { name: "Design with AI", exact: true }).click();
+    await analysis.getByRole("button", { name: "Design with AI", exact: true }).click();
     assert.equal(await model.inputValue(), "example-2");
     const setupLayout = () => analysis.locator(".ps-assistant-setup").evaluate(setup => {
       const provider = setup.querySelector(".ps-ai-provider").getBoundingClientRect();
@@ -212,7 +217,7 @@ test("AI providers: shared selection, readiness, request routing, persistence an
     assert.ok(!narrowSetup.sideBySide && narrowSetup.fits,
       `Stack the shared controls without horizontal overflow on narrow screens: ${JSON.stringify(narrowSetup)}`);
     await page.setViewportSize({ width: 1366, height: 900 });
-    await analysis.getByRole("tab", { name: "AI Analysis", exact: true }).click();
+    await analysis.getByRole("button", { name: "AI Analysis", exact: true }).click();
     assert.equal(posts.length, 5, "Changing the model must not start a review");
     hold = new Promise(resolve => { release = resolve; });
     await analyze.click();
@@ -222,14 +227,15 @@ test("AI providers: shared selection, readiness, request routing, persistence an
     release();
     hold = null;
     await until(() => model.isEnabled(), "analysis releases model selection");
-    await analysis.getByRole("tab", { name: "Chat", exact: true }).click();
+    await returnToLauncher();
+    await analysis.getByRole("button", { name: "Chat", exact: true }).click();
     assert.equal(await model.inputValue(), "example-2", "The model choice is shared by every tab");
     await analysis.getByLabel("Ask about this model", { exact: true }).fill("Synthetic Copilot chat");
     await analysis.getByRole("button", { name: "Send question", exact: true }).click();
-    await analysis.getByText("Synthetic review.", { exact: true }).waitFor();
+    await analysis.locator("#ps-inspector-panel-chat").getByText("Synthetic review.", { exact: true }).waitFor();
     assert.equal(posts.at(-1).mode, "chat");
     assert.equal(posts.at(-1).modelId, "example-2");
-    await analysis.getByRole("tab", { name: "AI Analysis", exact: true }).click();
+    await analysis.getByRole("button", { name: "AI Analysis", exact: true }).click();
     copilot.models.pop();
     await analysis.getByRole("button", { name: "Refresh providers", exact: true }).click();
     await analysis.getByText("Refresh providers or choose another model to continue.", { exact: true }).waitFor();
@@ -239,6 +245,7 @@ test("AI providers: shared selection, readiness, request routing, persistence an
     await analyze.click();
     await until(() => posts.length === 8, "Copilot default analysis sent");
     assert.equal(posts.at(-1).modelId, undefined);
+    await returnToLauncher();
     await selection.selectOption("codex");
     assert.equal(await model.count(), 0);
     await page.evaluate(() => localStorage.setItem("secure-design-studio:ai-provider:v1", '{"provider":"invalid"}'));
@@ -304,11 +311,12 @@ test("AI providers: shared selection, readiness, request routing, persistence an
       recommendation: "Confirm the receiver validation and record the missing evidence.",
       references: [{ kind: "node", id: "n_api", label: "API" }],
     }));
-    await analysis.getByRole("tab", { name: "AI Analysis", exact: true }).click();
+    await analysis.getByRole("button", { name: "AI Analysis", exact: true }).click();
     await analysis.getByRole("button", { name: "Analyze model", exact: true }).click();
     const review = page.locator(".ps-findings");
     await until(() => review.locator(".ps-finding-card").count().then(count => count === 5), "small-screen findings populated");
-    await analysis.getByRole("button", { name: "Review findings (5)", exact: true }).click();
+    await page.getByRole("tabpanel", { name: /^Review Comment\b/ }).waitFor();
+    await page.getByRole("tab", { name: /^Findings\b/ }).click();
     const reviewScroller = async () => await review.evaluate(root => getComputedStyle(root).overflowY === "visible")
       ? page.locator(".ps-inspector") : review;
     const requestCount = posts.length;
@@ -339,7 +347,7 @@ test("AI providers: shared selection, readiness, request routing, persistence an
       await review.getByRole("button", { name: "Findings (5)", exact: true }).click();
       const floatingScroller = await reviewScroller();
       assert.ok(await floatingScroller.evaluate(root => root.clientHeight >= 180), "Floating view reserves usable review space");
-      await floatingScroller.evaluate(root => { root.scrollTop = root.scrollHeight; });
+      await review.locator(".ps-finding-card").last().scrollIntoViewIfNeeded();
       await until(async () => review.locator(".ps-finding-card").last().evaluate(row => {
         const findings = row.closest(".ps-findings");
         const scroller = getComputedStyle(findings).overflowY === "visible" ? row.closest(".ps-inspector") : findings;
@@ -355,6 +363,8 @@ test("AI providers: shared selection, readiness, request routing, persistence an
     assert.equal(posts.length, requestCount, "Moving and resizing findings does not run more AI requests");
     await page.setViewportSize({ width: 1366, height: 900 });
     await review.locator('[data-finding-id="review_0"] .ps-finding-card-main').click();
+    assert.equal(await review.isVisible(), true, "Previewing an AI finding keeps the review visible");
+    await page.locator('.react-flow__node-process[data-id="n_api"] .ps-node-title').click();
     await page.getByRole("button", { name: "Back to Findings", exact: true }).waitFor();
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     const navigationDoc = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).doc, autosaveKey);
@@ -362,7 +372,7 @@ test("AI providers: shared selection, readiness, request routing, persistence an
     await until(() => page.locator(".ps-review-return").count().then(count => count === 0),
       "Opening Design with AI leaves the Findings return journey");
     await selection.selectOption("codex");
-    await analysis.getByRole("tab", { name: "AI Analysis", exact: true }).click();
+    await analysis.getByRole("button", { name: "AI Analysis", exact: true }).click();
     assert.equal(await review.locator(".ps-finding-card[data-finding-source='ai']").count(), 5,
       "Provider selection clears transient navigation/conversation, not saved findings");
     await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));

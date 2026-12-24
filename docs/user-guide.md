@@ -229,8 +229,8 @@ service. Do not enter real customer data.
    ordinary manual flows retain their curves and labels retain their full styling.
    Scenario boundaries contain that scenario's members, without expanding around
    remote members used only by other scenarios. Shared boundary membership is unchanged.
-9. **Review and save.** Choose **Review > Analyze** again, then open
-   **Review > Issues** to read the remaining questions. Record anything you
+9. **Review and save.** Choose **Review > Analyze** again. Findings opens
+   with the remaining questions. Record anything you
    cannot answer as a comment or work item; do not invent real identities or
    controls just to clear a warning. Choose **File > Save as >
    SecureDesignStudio model (.tma)** and save `support-case.tma`.
@@ -389,8 +389,8 @@ this exercise for now. Your manual model still works without AI.
    This gives AI an empty scenario without changing your saved manual file.
 3. **Ask AI to build the sample.** With **Submit a support case** selected in
    the top **Scenario** dropdown, choose **File > Design with AI**. The
-   **AI Assistant** opens on its **Design with AI** tab. Check the
-   **AI provider** (and, for GitHub Copilot, the **Model**) above the tabs,
+   **Design with AI** workspace opens in the inspector. Check the
+   **AI provider** (and, for GitHub Copilot, the **Model**) above the task buttons,
    choose **Describe your system**, under **Build into** choose
    **Add to “Submit a support case”**, paste this prompt into
    **What would you like to design or change?**, and choose **Build design**
@@ -443,7 +443,7 @@ this exercise for now. Your manual model still works without AI.
    Right-click `Submit case`, choose **Add new comment**, and post the same
    fictional boundary explanation used in step 6 of the manual walkthrough.
 7. **Arrange, review, and save.** Select **Optimize**, then choose
-   **Review > Analyze** and read the remaining Issues.
+   **Review > Analyze** and read the remaining findings.
    Choose **File > Save as > SecureDesignStudio model (.tma)** and save
    `support-case-ai.tma`. Do not overwrite `support-case.tma`.
    To compare the two models, choose **File > Compare to previous** and select
@@ -453,8 +453,8 @@ this exercise for now. Your manual model still works without AI.
 and explanations remain practice assumptions. AI does not deploy resources or
 discover your services.
 
-Prompts and model context go to the provider selected above the AI Assistant
-tabs; **About** shows the configured endpoint. Generated model content is saved
+Prompts and model context go to the selected AI provider;
+**About** shows the configured endpoint. Generated model content is saved
 in `.tma`; the conversation and unfinished prompt are not. **Stop** or closing
 the inspector cancels a pending request. Switching AI providers or scenarios
 starts a new design conversation. The same provider and model are used by
@@ -617,13 +617,14 @@ two calls and records a question that a real service owner would need to answer.
 1. **Select the workflow.** In the top **Scenario** dropdown, choose
    **Submit a support case**. Choose **Filter > Clear all** so you can see
    all three nodes and both flows.
-2. **Run the local checks.** Choose **Review > Analyze**. The Issues inspector
-   opens with the results. This needs no AI connection and checks the whole
+2. **Run the local checks.** Choose **Review > Analyze**. Findings opens with
+   the results. This needs no AI connection and checks the whole
    document, not just what is visible.
-3. **Read any issues.** Open an issue and use its explanation to find the
+3. **Read any findings.** Choose **Details** and use the explanation to find the
    affected node or flow. Results depend on your saved settings and libraries:
-   there is no fixed number of issues for this sample. Missing application IDs
+   there is no fixed number of findings for this sample. Missing application IDs
    or unreviewed service policies may still need attention.
+   When one rule applies to several nodes or flows, they share one row.
    **Not re-evaluated** means the app could not check that concern, not that it
    passed. Do not invent real values to remove a warning.
 4. **Check the two calls yourself.** Select `Submit case` and open
@@ -636,7 +637,7 @@ two calls and records a question that a real service owner would need to answer.
    On Case store it should be **Storage ≥ 48 hours**.
    Correct any differences, then choose **Review > Analyze** again.
 
-No issues does not prove the fictional design is secure. Analyze checks what
+No findings does not prove the fictional design is secure. Analyze checks what
 you recorded; it does not inspect deployed resources.
 
 ### Record a review question and follow-up
@@ -645,7 +646,7 @@ you recorded; it does not inspect deployed resources.
    and choose **Add new comment**. In **Write a new comment…**, enter
    `For a real service, who approves how long case text is kept, and how is it
    deleted?` Click **Post**, then close the dialog.
-2. **Find the question again.** Choose **Review > Comments**. Look for your
+2. **Find the question again.** Choose **Review > Review Comment**. Under **All comments**, look for your
    comment on `Store case` in **Submit a support case**. This discussion stays
    with the scenario and flow.
 3. **Create a follow-up item.** Choose **Model > Work Items**, then
@@ -671,43 +672,37 @@ also work with the manual work item you created earlier if AI is unavailable.
 
 1. **Select the sample.** Choose **Submit a support case** in the top
    **Scenario** dropdown. Do not choose **Show all**.
-2. **Run AI Analysis.** Choose **Review > Design Assistant**, switch to
-   **AI Analysis**, and click **Analyze model**. Wait for the findings to appear.
+2. **Run AI Analysis.** Choose **Review > AI Assistant** and click
+   **Analyze model**. When the review finishes, the inspector opens **Review Comment**.
    This sends the scenario context to your configured provider; it is not the
    offline **Review > Analyze** command.
 3. **Save the completed review.** Choose **File > Save**. Save again after
-   recording your decisions. Running AI Analysis again replaces the current
-   AI results, so finish this exercise before requesting another analysis.
+   recording your decisions. Running AI Analysis again keeps your decisions and
+   the findings of other scenarios. It replaces only this scenario's findings
+   that still need triage.
 
 AI results vary. The example concerns below help you understand the controls;
 they are not promises that AI will return those findings.
 
 #### Read the analysis snapshot
 
-**Review first** highlights the highest-severity open AI finding. Collapse the
-snapshot to keep that headline and the open counts visible. The node and flow
-counts describe the scenario when it was analyzed, not later edits.
+In **Review Comment → Review outputs**, open **Analysis context** to read the saved
+summary, scenario scope, open questions and coverage notes. The counts describe
+the model at the time of analysis. **Partial review** means the provider returned
+more than the 25 findings retained per review.
 
-- **Recommended actions** shows every open Critical and High recommendation.
-  Expand Medium or Low separately, or choose **Show all actions**. This does
-  not send another AI request.
-- **View finding** opens the matching record in Findings. Check its evidence
-  before creating an issue or work item. **Back to AI Assistant** returns to
-  your place. Resolving a finding removes its action; reopening restores it.
-- **Missing from the diagram** lists questions to ask the owner. A missing
-  description is not proof that a control is absent.
-- **Good to know · Review coverage** explains what the AI reviewed and what
-  it could not assess. These sections appear when the review supplies them.
-
-**No open AI findings** does not certify the design. If **Partial review**
-appears, the provider returned more than the 25 findings retained per review.
-Consider reviewing smaller scenarios separately.
+Choose **Triage this scenario’s AI findings** to see the recommendations in
+severity order in the existing queue. Use **Details** to inspect evidence and
+follow a finding to the diagram. Neither action runs AI again. If you navigated
+away during generation, your current tab stays open; the output remains in
+Review Comment. Reviewer threads and replies stay under **All comments** in the
+same tab. The AI Assistant itself shows task controls, not a second results list.
 
 #### Use the STRIDE view
 
 1. **Open the combined review.** Choose **Review > Findings**.
-   Set **Scope** to **Current scenario**, **Source** to **All sources**, and
-   **Status** to **Needs attention**.
+   Choose **Needs triage**, then set **Scope** to **Current scenario** and
+   **Source** to **All sources**.
 2. **Read the STRIDE evidence table.** Rows group concerns by threat category.
    Columns show where the evidence came from: **AI analysis**, **Analyzer rules**,
    **Saved notes / issues**, or **Service-model deviations**.
@@ -729,10 +724,10 @@ Consider reviewing smaller scenarios separately.
    If it is zero, choose another nonzero count; do not assume zero means safe.
    If the table is collapsed, click **Show STRIDE evidence** first.
 4. **Inspect one finding.** Read **Why** and **Next**, then click **Details**
-   to read the complete finding. Clicking the card's heading instead selects
-   and centers its referenced component on the diagram.
-   Use the inspector's pin control if you want to keep Findings open while
-   selecting diagram objects.
+   to read the complete finding. Click its card or an affected-element link to
+   highlight and zoom to the object without leaving Findings. No pin is needed.
+   Click the object on the diagram to open Properties with the inspector unpinned;
+   **Back** returns to your place in Findings.
 5. **Return to the full list.** Return from Details using the onscreen Back
    control, then click **Clear** beside the selected category/source above
    Matching findings. This clears the chosen table count, not the findings.
@@ -741,77 +736,86 @@ One finding can belong to more than one STRIDE row, so adding all row counts
 can count it more than once. The table organizes evidence; it does not verify
 that a threat exists or that the design is secure.
 
-#### Accept a useful finding and create work
+#### Triage a finding
+
+**Needs triage** lists what still needs a decision. Security concerns come first,
+highest severity first. Concerns nobody has rated, gaps in the diagram and
+service-model deviations have their own headings. **Triaged** lists your decisions.
+
+| Decision | Use it when | What SDS records |
+|---|---|---|
+| **Fix** | The concern is real and someone must act | A linked Bug or Task in **Work** |
+| **Accept risk** | The concern is real and you will live with it | Your reason and the risk owner |
+| **Not an issue** | It is a false positive, a duplicate or out of scope | That reason and an optional note |
 
 Suppose AI raises a concern such as **"Case store access needs review"**.
 You agree that the owner should confirm who can read or change case text.
 
-1. **Choose a useful AI finding.** In Findings, open its **Details** and expand
-   **Work item actions**. If that exact example is absent, use another relevant
-   finding from your results.
-2. **Classify the follow-up.** Set **Work item type** to **Task**.
-   Leave **Weakness Type** blank for this exercise.
-3. **Create the work item.** Click **Create work item**.
-   SDS marks the AI finding accepted and opens the new item in **Work**.
-   Accepting means you chose to act on the concern; it does not mean it is fixed.
-4. **Edit the new Work card.** For this practice task, set **Name** to
-   `Review Case store access` and **Description** to
-   `Confirm who can read and change case text, and whether Support API has only
-   the storage permissions it needs.`
-   Check **Work item type** is **Task**. Review the copied AI severity and choose
-   **3 - Medium** as a fictional exercise value. Leave **Link** blank because
-   no external tracker item has been created.
-5. **Accept the work for export.** On that Work card, set **Submission decision**
-   to **Accept**. This is a separate decision from accepting the AI finding.
-   It selects the work for export or later submission; it does not contact ADO.
+1. **Open the finding.** Choose **Details**. If that exact example is absent, use
+   another relevant finding from your results.
+2. **Choose Fix.** Check the severity, then click **Create Task**. SDS adds the
+   work and moves you to the next finding. Fix means you plan to act; it does
+   not mean the concern is fixed.
+3. **Keep going.** **Next** moves on without a decision. When a row covers several
+   nodes or flows, one decision applies to all of them unless you clear
+   **Apply to all**.
+4. **Open the work.** Choose **Triaged**, then **Open work item** on the finding.
+   For this practice task, set **Name** to `Review Case store access` and
+   **Description** to `Confirm who can read and change case text, and whether
+   Support API has only the storage permissions it needs.` Choose
+   **3 - Medium** as a fictional severity and leave **Link** blank.
+   **From finding** on the card returns to the finding.
+5. **Check the submission decision.** Fix sets it to **Accept**, which selects
+   the work for export or later submission. It does not contact ADO.
    Leave the earlier `Confirm case-text retention` item **Pending review** if
    you want this export to contain only the new task.
-6. **Save.** Use **File > Save** to retain the finding decision and work item.
-
-Alternatively, **Create issue** accepts an AI finding as a saved diagram issue.
-Use it when you want an issue rather than a Work item. Choose your action before
-accepting: creation actions are disabled once that finding is accepted.
-**Resolve** is different again: it records a review decision that the concern
-has been addressed. Creating work alone is not a reason to resolve it.
+6. **Save.** Use **File > Save** to retain the decision and work item.
 
 If you skipped AI, use the earlier **Confirm case-text retention** Work card
 instead: check its Name, Description, Task type, and severity, leave Link blank,
 and set **Submission decision** to **Accept**.
 
-#### Delete an unwanted AI finding
+#### Rate and reopen findings
 
-For example, AI may repeat the same concern twice. Read both before deleting one.
+- **Severity:** Set or change the rating for an AI finding, analyzer finding or
+  saved note in **Details**. **Not rated** does not mean low. Service-model
+  deviations have an explanation, not a severity decision.
+- **Reopen** moves a finding back to **Needs triage** and keeps your earlier
+  decision for reference. **Keep decision** confirms it again.
+- **Undo** reverses the last decision, including the work item it created.
+- **Delete** is available only for threat notes you wrote. Generated findings
+  would return on the next run, so use **Not an issue** instead.
 
-1. **Keep the useful record.** Choose **Review > Findings** and set **Source**
-   to **AI analysis** so you are acting on an AI finding, not a saved issue.
-   Set **Status** to **All statuses** if needed.
-2. **Delete only the duplicate.** On the unwanted finding, click **Delete**.
-   Read the confirmation and confirm only if you intend to remove that finding.
-   It disappears from the list. If no finding should be removed, skip this step.
-3. **Practice recovery if you wish.** Click the app's **Undo** to restore the
-   deleted finding, or leave it deleted and save your decision.
+A decision survives the next analysis. A finding returns to **Needs triage** when
+its evidence changes: the diagram elements an AI finding refers to, or what the
+analyzer rule reports. Moving or recoloring an element does not count.
+If AI words a finding differently, SDS points to your earlier decision and lets
+you reuse it. It never reuses a decision for you, because different wording can
+mean a different problem.
 
-Deleting an AI finding does not delete an Issue or Work item already created
-from it. It can appear again in a later AI analysis.
-Do not delete a concern merely because the diagram labels a control as present;
-the label alone does not prove the control is implemented.
+Do not choose **Not an issue** merely because the diagram labels a control as
+present; the label alone does not prove the control is implemented.
 
 #### Hand off security requirements to developers
 
 After you triage the findings, turn the reviewed scenario into requirements
 that developers and AI coding agents can implement and test.
 
-1. In **Review > Design Assistant**, under **Developer hand-off**, choose
+1. In **Review > AI Assistant**, under **Developer hand-off**, choose
    **Generate security requirements**.
-2. AI returns numbered requirements (`SR-1`, `SR-2`, …), each with a
+2. **Review Comment → Review outputs → Security requirements** opens for the current
+   scenario. Expand a numbered requirement (`SR-1`, `SR-2`, …) to read its
    MUST/SHOULD/COULD priority, a category, the nodes, flows or boundaries it
    applies to, acceptance criteria and verification steps. It grounds them in
-   the scenario, its open Issues, active AI findings from a saved analysis of
-   that same scenario (including findings whose graph targets were removed),
-   and accepted Work items.
-3. Choose **Download Markdown** to save
+   the scenario, its open findings (including AI findings whose graph targets
+   were removed) and accepted Work items. Findings you marked **Accept risk** or
+   **Not an issue** are not sent.
+3. In that same section, choose **Download Markdown** to save
    `<scenario>-security-requirements.md`, or **Copy Markdown** to paste it into
    a work item, pull request or coding-agent prompt.
+
+Click a verification step with one referenced element to focus it without
+closing the requirement. If several elements apply, choose the one you want.
 
 The hand-off is a proposal. A security owner must review it before it is used
 as acceptance criteria. References that AI invents are dropped, and the
@@ -830,7 +834,7 @@ changed.
    impact of those changes. Changes scoped to other scenarios are excluded,
    and at most 200 changes are sent.
 4. Triage the findings as usual. The change review replaces the scenario's
-   previous AI analysis.
+   AI findings that still need triage and keeps your decisions.
 
 #### Export the accepted work as CSV
 

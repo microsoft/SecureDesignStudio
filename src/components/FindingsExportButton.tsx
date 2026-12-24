@@ -4,7 +4,7 @@ import { createFindingsWorkbook, FINDINGS_WORKBOOK_MIME } from "../findingsExpor
 import { downloadBlob } from "../reportExport";
 
 export function FindingsExportButton({ compact = false }: { compact?: boolean }) {
-  const { doc, documentSessionId, assistantFindings, acceptedFindingIds, assistantAnalysis, diffChanges, diffFileName } = useStore();
+  const { doc, documentSessionId, assistantFindings, assistantAnalysis, diffChanges, diffFileName } = useStore();
   const [error, setError] = useState("");
   useEffect(() => { setError(""); }, [documentSessionId]);
   return <div className="ps-findings-export">
@@ -15,7 +15,7 @@ export function FindingsExportButton({ compact = false }: { compact?: boolean })
           if (assistantAnalysis && assistantAnalysis.documentSessionId !== documentSessionId) {
             throw new Error("The AI results belong to a different model. Run AI Analysis again before exporting.");
           }
-          const bytes = createFindingsWorkbook(doc, assistantFindings, acceptedFindingIds, assistantAnalysis, new Date(),
+          const bytes = createFindingsWorkbook(doc, assistantFindings, assistantAnalysis, new Date(),
             { fileName: diffFileName, changes: diffChanges });
           downloadBlob(new Blob([Uint8Array.from(bytes).buffer], { type: FINDINGS_WORKBOOK_MIME }),
             "secure-design-studio-inspector.xlsx", event.currentTarget.ownerDocument);

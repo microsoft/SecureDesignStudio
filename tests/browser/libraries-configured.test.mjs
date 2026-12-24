@@ -113,7 +113,7 @@ test("libraries configured: catalogs, metadata, rules, profile precedence and po
     await field.fill("not-a-guid");
     await page.locator('button[aria-controls="ps-command-menu-review"]').click();
     await page.getByRole("menuitem", { name: "Analyze", exact: true }).click();
-    await page.locator(".ps-allissues .ps-allissues-row").filter({ hasText: "Example owner must be a GUID" }).waitFor();
+    await page.locator("#ps-inspector-panel-findings .ps-finding-card").filter({ hasText: "Example owner must be a GUID" }).waitFor();
     await page.locator('.react-flow__node-process[data-id="n_client"] .ps-node-title').click();
     await page.getByRole("tab", { name: /^Properties/ }).click();
     await field.fill("11111111-1111-4111-8111-111111111111");

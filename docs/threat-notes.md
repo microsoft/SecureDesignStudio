@@ -2,19 +2,18 @@
 
 [Home](../README.md) → [User-guide review](user-guide.md#5-review-the-support-case-design) → Threat notes
 
-Select a node or flow and choose **Add threat note** in its Issues section,
-or open **Review > Issues** with that node/flow selected. Enter an optional
+Select a node or flow and choose **Add threat note** in its Findings section,
+or under **Add a finding or open a source** in **Review > Findings**. Enter an optional
 title and free-form multiline **Threat / mitigation notes**. **Justification**
 is optional; title, body and justification may all be blank. There is no required
-template, prose parser, mitigation catalog, risk acceptance state or completion
-gate. Severity is unspecified; no CVSS score or band is inferred.
+template, prose parser, mitigation catalog or completion gate. Severity stays
+unrated until a reviewer sets it; no CVSS score or band is inferred.
 
 The note applies to the active scenario. In Show all, it applies to every
 scenario containing that target. The editor labels its captured target and
 applicability; changing selection while editing does not retarget that draft.
-Use the existing issue Details/Edit, Resolve/Reopen, replies and Delete
-controls. Active/Resolved is a human review decision, not proof that a proposed
-mitigation is implemented or effective. Analyze preserves these notes.
+Triage, edit, reply to or delete the note in Findings. A decision is a human
+review record, not proof that a proposed mitigation is implemented or effective. Analyze preserves these notes.
 
 Only explicit authoring sets `PsIssue.origin: "authored-threat"`. An ordinary
 comment, old untyped issue, accepted AI finding or analyzer issue does not gain

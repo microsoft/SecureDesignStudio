@@ -20,11 +20,13 @@ export function registerProvenanceContracts({ getHarness, exportModel, configure
       const before = await exportModel(page);
       await page.locator('button[aria-controls="ps-command-menu-review"]').click();
       await page.getByRole("menuitem", { name: "Analyze", exact: true }).click();
-      const row = page.locator(".ps-allissues-row").filter({ hasText: "Edge uses auth not accepted by target node" });
+      const row = page.locator(".ps-finding-card").filter({ hasText: "Edge uses auth not accepted by target node" });
       await row.waitFor();
       await row.getByRole("button", { name: "Details", exact: true }).click();
-      assert.match(await row.innerText(), /deprecated/);
-      const links = row.getByRole("link", { name: /Resolution guidance/ });
+      const detail = page.locator("[data-finding-detail]");
+      assert.match(await detail.innerText(), /deprecated/);
+      await detail.getByText("Evidence and source", { exact: true }).click();
+      const links = detail.getByRole("link", { name: /Resolution guidance/ });
       assert.equal(await links.count(), configured ? 1 : 0);
       if (configured) assert.equal(await links.getAttribute("href"), "https://example.invalid/deprecated-auth");
       const analyzed = await exportModel(page);

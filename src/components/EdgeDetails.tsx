@@ -32,7 +32,7 @@ import { AutoGrowTextarea } from "./AutoGrowTextarea";
 import { DetailsTabs } from "./DetailsTabs";
 import { useDetailsTab } from "./detailsTabStore";
 import { LabelWithTooltip } from "./LabelWithTooltip";
-import { TargetIssuesSection } from "./TargetIssuesSection";
+import { TargetFindingsSection } from "./TargetFindingsSection";
 import { LibraryMetadataFields } from "./LibraryMetadataFields";
 import { useRemoveFromScenarioWithConfirm } from "./useRemoveFromScenarioWithConfirm";
 import { useLibraries } from "../libraries/LibraryProvider";
@@ -497,7 +497,7 @@ export function EdgeDetails({ edge }: { edge: PsEdge }) {
         </>
       )}
 
-      <TargetIssuesSection targetKind="edge" targetId={edge.id} />
+      <TargetFindingsSection targetKind="edge" targetId={edge.id} />
       <LibraryMetadataFields entity={edge} target="edge" />
 
       <button className="ps-danger" onClick={() => deleteEdge(edge.id)}>

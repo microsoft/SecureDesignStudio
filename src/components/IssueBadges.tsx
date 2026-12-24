@@ -11,7 +11,7 @@ export function IssueBadges({
       {active > 0 && (
         <span
           className="ps-issue-badge ps-issue-badge-active"
-          title={`${active} active issue${active === 1 ? "" : "s"}`}
+          title={`${active} open finding${active === 1 ? "" : "s"}`}
         >
           ⚠ {active}
         </span>
@@ -19,7 +19,7 @@ export function IssueBadges({
       {resolved > 0 && (
         <span
           className="ps-issue-badge ps-issue-badge-resolved"
-          title={`${resolved} resolved issue${resolved === 1 ? "" : "s"}`}
+          title={`${resolved} resolved finding${resolved === 1 ? "" : "s"}`}
         >
           ✓ {resolved}
         </span>

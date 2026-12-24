@@ -65,7 +65,7 @@ export function restoreInspectorPlace(host: HTMLElement, place: InspectorPlace, 
 }
 
 export type ReviewElement = { kind: "node" | "edge" | "boundary" | "annotation" | "scenario"; id: string };
-export type ReviewRecord = { kind: "issue" | "comment" | "work" | "deviation"; id: string };
+export type ReviewRecord = { kind: "comment" | "work" | "deviation"; id: string };
 export type ReviewSource =
   | { kind: ReviewRecord["kind"] | "change" | "finding" | "message"; id: string }
   | { kind: "unified-finding"; id: string; identity: FindingIdentity };
@@ -81,11 +81,12 @@ type ReturnPoint = {
   filter: FilterState;
   detailsTab: DetailsTab;
   place: InspectorPlace;
+  canvasTarget?: ReviewElement;
 };
 type NavigationRequest = {
   session: string;
   tab: InspectorTab;
-} & ({ kind: "tab" | "panel" | "finding" } | { kind: "record"; target: ReviewRecord } | { kind: "return"; point: ReturnPoint });
+} & ({ kind: "tab" | "panel" | "finding" } | { kind: "triage"; scenarioId: string } | { kind: "record"; target: ReviewRecord } | { kind: "return"; point: ReturnPoint });
 export type ReviewNavigationState = {
   returns: ReturnPoint[];
   preview: ReturnPoint | null;
@@ -95,8 +96,8 @@ export type ReviewNavigationState = {
 };
 
 export const inspectorViewLabels: Record<InspectorTab, string> = {
-  properties: "Properties", edges: "Edges", issues: "Issues",
-  findings: "Findings", assistant: "AI Assistant", comments: "Comments", deviations: "Deviations", changes: "Changes", data: "Data", work: "Work",
+  properties: "Properties", edges: "Edges",
+  findings: "Findings", assistant: "AI Assistant", chat: "Chat", design: "Design with AI", comments: "Review Comment", deviations: "Deviations", changes: "Changes", data: "Data", work: "Work",
 };
 
 export function reviewElementExists(doc: PsDocument, target: ReviewElement): boolean {
@@ -124,7 +125,7 @@ function validSelection(doc: PsDocument, selection: Selection, scenarioId: strin
 function recordRow(host: HTMLElement, tab: InspectorTab, record: ReviewSource): HTMLElement | undefined {
   const rows = [...host.querySelectorAll<HTMLElement>(`#ps-inspector-panel-${tab} [data-review-id]`)]
     .filter(row => row.dataset.reviewKind === record.kind && row.dataset.reviewId === record.id);
-  return rows.find(row => row.getClientRects().length) ?? rows[0];
+  return rows.find(row => row.checkVisibility()) ?? rows[0];
 }
 
 export function useReviewNavigation() {
@@ -143,23 +144,24 @@ export function useReviewNavigation() {
   });
 
   const visit = (tab: InspectorTab, source: ReviewSource | undefined, trigger: HTMLElement | undefined,
-    request: NavigationRequest | null, continueVisit = false, changesSubview = false) => {
+    request: NavigationRequest | null, continueVisit = false, changesSubview = false, canvasTarget?: ReviewElement) => {
     const preview = reviewNavigation.preview;
     // A row's first click may select a target before its double-click opens Properties.
     const point = continueVisit && preview && preview.session === session && preview.tab === inspectorActiveTab
-      && source && preview.source?.kind === source.kind && preview.source.id === source.id
+      && (source ? preview.source?.kind === source.kind && preview.source.id === source.id
+        : !!preview.canvasTarget && !preview.source)
       && (pointIsAssistant(preview) ? preview.analysis === assistantAnalysis : true) ? preview : capture(source, trigger);
     const changesView = tab !== inspectorActiveTab || changesSubview;
     setReviewNavigation(current => ({
       returns: changesView ? [...current.returns, point].slice(-4) : current.returns,
-      preview: changesView ? null : point,
+      preview: changesView ? null : { ...point, canvasTarget },
       notice: null, request, revision: current.revision + 1,
     }));
     if (changesView || request) shell.openInspector(tab, trigger, { preserveReviewJourney: true, focus: false });
   };
 
   const visitElement = (target: ReviewElement, options: {
-    source?: ReviewSource; trigger: HTMLElement; openProperties?: boolean;
+    source?: ReviewSource; trigger: HTMLElement; openProperties?: boolean; previewOnly?: boolean;
     scenarioIds?: readonly string[]; requiredScenarioId?: string; continueVisit?: boolean;
   }): boolean => {
     if (!reviewElementExists(doc, target) || (options.requiredScenarioId &&
@@ -170,23 +172,43 @@ export function useReviewNavigation() {
     const scenarios = doc.scenarios.filter(scenario => inScenario(scenario, target));
     const preferred = options.requiredScenarioId ? [options.requiredScenarioId]
       : options.scenarioIds ?? (activeScenarioId ? [activeScenarioId] : []);
-    const scenarioId = preferred.find(id => scenarios.some(scenario => scenario.id === id)) ?? scenarios[0]?.id ?? null;
-    const tab = options.openProperties || (!shell.inspectorPinned && inspectorActiveTab !== "edges" && inspectorActiveTab !== "changes")
+    const previewOnly = !options.openProperties && (inspectorActiveTab === "findings" || options.previewOnly === true);
+    const keepScope = previewOnly && !options.requiredScenarioId && (activeScenarioId === null ||
+      (scenarios.some(s => s.id === activeScenarioId) && (!preferred.length || preferred.includes(activeScenarioId))));
+    const scenarioId = keepScope ? activeScenarioId
+      : preferred.find(id => scenarios.some(scenario => scenario.id === id)) ?? scenarios[0]?.id ?? null;
+    const tab = options.openProperties || (!previewOnly && !shell.inspectorPinned && inspectorActiveTab !== "edges" && inspectorActiveTab !== "changes")
       ? "properties" : inspectorActiveTab;
     visit(tab, options.source, options.trigger, tab === inspectorActiveTab ? null : { kind: "tab", tab, session },
-      options.continueVisit ?? options.openProperties);
-    store.setActiveScenarioId(scenarioId);
+      options.continueVisit ?? options.openProperties, false, previewOnly ? target : undefined);
+    if (scenarioId !== activeScenarioId) store.setActiveScenarioId(scenarioId);
     store.setSelection(target.kind === "scenario" ? null : { kind: target.kind, id: target.id });
     if (tab !== inspectorActiveTab && Object.values(filter).some(Boolean)) store.clearFilter();
-    if (target.kind !== "scenario") store.setFocusTarget({ kind: target.kind, id: target.id });
+    if (target.kind !== "scenario" && (!previewOnly || store.viewMode === "graph")) {
+      store.setFocusTarget({ kind: target.kind, id: target.id });
+    }
+    return true;
+  };
+
+  const inspectPreview = () => {
+    const preview = reviewNavigation.preview;
+    if (!preview || preview.tab !== inspectorActiveTab || preview.session !== session ||
+        !preview.canvasTarget || !selection || selection.kind === "waypoint" ||
+        selection.kind !== preview.canvasTarget.kind || selection.id !== preview.canvasTarget.id) return false;
+    visit("properties", preview.source, undefined, { kind: "tab", tab: "properties", session }, true);
     return true;
   };
 
   const visitRecord = (target: ReviewRecord, trigger: HTMLElement, source?: ReviewSource) => {
-    const tab = target.kind === "issue" ? "issues" : target.kind === "comment" ? "comments"
+    const tab = target.kind === "comment" ? "comments"
       : target.kind === "deviation" ? "deviations" : "work";
     // Creation and this request are batched; validate the returned ID after the saved record renders.
     visit(tab, source, trigger, { kind: "record", target, tab, session });
+  };
+
+  const visitScenarioTriage = (scenarioId: string, trigger: HTMLElement) => {
+    visit("findings", undefined, trigger, { kind: "triage", scenarioId, tab: "findings", session });
+    shell.setFindingDetail(null);
   };
 
   const visitFinding = (identity: FindingIdentity, trigger: HTMLElement) => {
@@ -200,11 +222,23 @@ export function useReviewNavigation() {
     shell.setFindingDetail(identity);
   };
 
+  // Stepping through the queue is one visit: Back returns to the list at the finding now being read.
+  const advanceFinding = (identity: FindingIdentity) => {
+    const source: ReviewSource = { kind: "unified-finding", id: findingKey(identity), identity };
+    setReviewNavigation(current => ({
+      ...current, notice: null, revision: current.revision + 1,
+      returns: current.returns.map((point, index) =>
+        index === current.returns.length - 1 && point.tab === "findings" && !point.findingDetail
+          ? { ...point, source, place: { ...point.place, focus: null } } : point),
+      request: { kind: "finding", tab: "findings", session },
+    }));
+    shell.setFindingDetail(identity);
+  };
+
   const sourceExists = (point: ReturnPoint): boolean => {
     const source = point.source;
     if (!source) return true;
     switch (source.kind) {
-      case "issue": return doc.issues.some(item => item.id === source.id);
       case "comment": return doc.comments.some(item => item.id === source.id);
       case "deviation": return doc.deviations.some(item => item.id === source.id);
       case "work": return doc.workItems.some(item => item.id === source.id);
@@ -252,11 +286,11 @@ export function useReviewNavigation() {
     shell.openInspector(inspectorActiveTab, undefined, { preserveReviewJourney: true, focus: false });
   };
 
-  return { visitElement, visitRecord, visitFinding, back, dismiss, session };
+  return { visitElement, visitRecord, visitFinding, visitScenarioTriage, advanceFinding, inspectPreview, back, dismiss, session };
 }
 
 function pointIsAssistant(point: ReturnPoint): boolean {
-  return point.tab === "assistant" || point.findingDetail?.kind === "ai"
+  return point.tab === "assistant" || point.tab === "chat" || point.findingDetail?.kind === "ai"
     || (point.source?.kind === "unified-finding" && point.source.identity.kind === "ai");
 }
 
@@ -309,8 +343,12 @@ export function useReviewNavigationLifecycle() {
           } else {
             restoreInspectorPlace(host, request.point.place, false);
             const row = request.point.source ? recordRow(host, request.tab, request.point.source) : undefined;
-            const control = row?.querySelector<HTMLElement>("[data-review-focus]:not(:disabled), .ps-assistant-finding-target:not(:disabled), button:not(:disabled)");
+            // A collapsed group keeps its members' controls in the DOM but cannot focus them.
+            const control = [...row?.querySelectorAll<HTMLElement>(
+              "[data-review-focus]:not(:disabled), .ps-assistant-finding-target:not(:disabled), button:not(:disabled)") ?? []]
+              .find(element => element.checkVisibility());
             const listHeading = request.tab === "findings" ? panel.querySelector<HTMLElement>("[data-findings-results]") : null;
+            if (control) control.scrollIntoView({ block: "nearest", inline: "nearest" });
             (control ?? listHeading ?? tab)?.focus({ preventScroll: true });
             if (!row && listHeading && request.point.source?.kind === "unified-finding") {
               setReviewNavigation(current => ({ ...current, notice: "The original finding no longer matches these filters. Your filters were kept; no other record was substituted." }));
@@ -318,7 +356,7 @@ export function useReviewNavigationLifecycle() {
           }
         } else if (request.kind === "record") {
           const current = currentDoc.current;
-          const records = request.target.kind === "issue" ? current.issues : request.target.kind === "comment" ? current.comments
+          const records = request.target.kind === "comment" ? current.comments
             : request.target.kind === "work" ? current.workItems : current.deviations;
           const row = records.some(record => record.id === request.target.id) ? recordRow(host, request.tab, request.target) : undefined;
           if (!row) {
@@ -331,8 +369,8 @@ export function useReviewNavigationLifecycle() {
           const landing = control?.closest<HTMLElement>(".ps-work-field") ?? control ?? row;
           landing.scrollIntoView({ block: "nearest", inline: "nearest" });
           control?.focus({ preventScroll: true });
-        } else if (request.kind === "finding") {
-          const heading = panel.querySelector<HTMLElement>("[data-finding-detail-heading]");
+        } else if (request.kind === "finding" || request.kind === "triage") {
+          const heading = panel.querySelector<HTMLElement>(request.kind === "triage" ? "[data-findings-results]" : "[data-finding-detail-heading]");
           heading?.scrollIntoView({ block: "start", inline: "nearest" });
           heading?.focus({ preventScroll: true });
         } else if (request.kind === "panel") {

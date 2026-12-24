@@ -31,7 +31,8 @@ export function registerAuthenticationAvailabilityContracts({ getHarness, export
       assert.equal(await auth.locator(`option[value="${id}"]`).evaluate(option => option.disabled && option.matches(":disabled")), true);
       await page.locator('button[aria-controls="ps-command-menu-review"]').click();
       await page.getByRole("menuitem", { name: "Analyze", exact: true }).click();
-      const finding = page.locator(".ps-allissues-row").filter({ hasText: "Original identity finding" }).filter({ visible: true });
+      await page.locator("#ps-inspector-panel-findings").getByRole("button", { name: /^Triaged/ }).click();
+      const finding = page.locator(".ps-finding-card").filter({ hasText: "Original identity finding" });
       await finding.getByText("Not re-evaluated: analyzer rule retired", { exact: true }).waitFor();
       const preserved = await exportModel(page);
       assert.equal(preserved.doc.authenticationDefinitions.find(method => method.id === id).behavior.productionIdentity, "optional");

@@ -82,7 +82,8 @@ test("production: standalone Authentication Library definition and version survi
     assert.equal(await page.getByRole("textbox", { name: "EndpointRegex", exact: true }).inputValue(), input.doc.nodes[0].endpointRegex);
     await page.locator('button[aria-controls="ps-command-menu-review"]').click();
     await page.getByRole("menuitem", { name: "Analyze", exact: true }).click();
-    await page.locator(".ps-allissues").getByText("Not re-evaluated: rule unavailable", { exact: true }).waitFor();
+    await page.locator("#ps-inspector-panel-findings").getByRole("button", { name: /^Triaged/ }).click();
+    await page.locator("#ps-inspector-panel-findings").getByText("Not re-evaluated: rule unavailable", { exact: true }).waitFor();
     await page.getByRole("tab", { name: /^Edges/ }).click();
     await page.getByRole("row", { name: /^Request payload, sequence/ }).click();
     await page.getByRole("tab", { name: /^Properties/ }).click();
@@ -140,12 +141,15 @@ test("production: standalone Authentication Library definition and version survi
     await reopened.locator('.react-flow__node-process[data-id="n_client"] .ps-node-title').click();
     assert.equal(await reopened.getByRole("textbox", { name: "Inventory ID", exact: true }).inputValue(), input.doc.nodes[0].serviceTreeId);
     assert.equal(await reopened.getByRole("textbox", { name: "EndpointRegex", exact: true }).inputValue(), input.doc.nodes[0].endpointRegex);
-    await reopened.getByRole("tab", { name: /^Issues/ }).click();
-    const savedIssue = reopened.locator(".ps-allissues-row").filter({ hasText: "Saved i_unavailable" });
-    await savedIssue.getByText("Not re-evaluated: rule unavailable", { exact: true }).waitFor();
-    await savedIssue.getByRole("button", { name: "Details", exact: true }).click();
-    await savedIssue.getByText("Saved review decision.", { exact: true }).waitFor();
-    assert.equal(await savedIssue.getByRole("link", { name: /Resolution guidance/ }).getAttribute("href"),
+    await reopened.getByRole("tab", { name: /^Findings\b/ }).click();
+    const reopenedFindings = reopened.locator("#ps-inspector-panel-findings");
+    await reopenedFindings.getByRole("button", { name: /^Triaged/ }).click();
+    const savedFinding = reopenedFindings.locator('.ps-finding-card[data-finding-id="i_unavailable"]');
+    await savedFinding.getByText("Not re-evaluated: rule unavailable", { exact: true }).waitFor();
+    await savedFinding.getByRole("button", { name: "Details", exact: true }).click();
+    await reopenedFindings.getByText("Saved review decision.", { exact: true }).waitFor();
+    await reopenedFindings.getByText("Evidence and source", { exact: true }).click();
+    assert.equal(await reopenedFindings.locator("[data-finding-detail]").getByRole("link", { name: /Resolution guidance/ }).getAttribute("href"),
       "https://example.invalid/remediation");
     await reopened.getByRole("tab", { name: /^Edges/ }).click();
     await reopened.getByRole("row", { name: /^Request payload, sequence/ }).click();

@@ -70,7 +70,7 @@ export function ChangesPanel({ embedded = false }: { embedded?: boolean }) {
   }, [embedded, inspectorActiveTab, inspectorPresentation]);
 
   // Clear the highlighted change when the active selection drifts away from
-  // its target. Mirrors the AllIssuesPanel "selectedIssueId" pattern but has
+  // its target. Mirrors the selected-card pattern in FindingsPanel but has
   // to handle scenario targets too (those don't show up in `selection`).
   useEffect(() => {
     const t = diffSelectedTarget;

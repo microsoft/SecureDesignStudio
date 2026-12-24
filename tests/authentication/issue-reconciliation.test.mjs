@@ -37,7 +37,8 @@ for (const status of ["Active", "Resolved"]) {
 }
 
 test("runtime rule availability, not emitted findings, controls clearing and refresh", () => {
-  const input = documentFixture({ issues: [finding("Edge_must_have_data")] });
+  const reported = analyze(documentFixture()).issues.find(issue => issue.kind === "Edge_must_have_data");
+  const input = documentFixture({ issues: [finding("Edge_must_have_data", { description: reported.description })] });
   const paused = new IssueManager(undefined, []).analyze(input);
   assert.deepEqual(saved(paused), { ...input.issues[0], notEvaluatedReason: "rule-unavailable" });
   const resumed = analyze(paused);

@@ -4,7 +4,6 @@ import { useUiShell, type InspectorTab } from "../uiShell";
 import { inspectorViewLabels, useReviewNavigation, useReviewNavigationLifecycle } from "../reviewNavigation";
 import { AllCommentsPanel } from "./AllCommentsPanel";
 import { AllDeviationsPanel } from "./AllDeviationsPanel";
-import { AllIssuesPanel } from "./AllIssuesPanel";
 import { BoundaryDetails } from "./BoundaryDetails";
 import { scenarioDocument } from "../declutterLayout";
 import { TextAnnotationDetails } from "./TextAnnotationDetails";
@@ -13,7 +12,8 @@ import { DataModal } from "./DataModal";
 import { InspectorSurface } from "./AssistantReviewSurface";
 import { DesignAssistantPanel } from "./DesignAssistantPanel";
 import { FindingsPanel } from "./FindingsPanel";
-import { collectFindings } from "../findingsView";
+import { ReviewOutputs, type Handoff, type OutputRequest, type ReviewOutput } from "./ReviewOutputs";
+import { collectFindings, groupFindings, isDecidable } from "../findingsView";
 import { EdgeDetails } from "./EdgeDetails";
 import { EdgeTable } from "./EdgeTable";
 import { NodeDetails } from "./NodeDetails";
@@ -61,7 +61,6 @@ export function SidePanel() {
     diffChanges,
     diffFileName,
     setAllCommentsViewOpen,
-    setAllIssuesViewOpen,
     setDiffViewOpen,
     assistantFindings,
   } = store;
@@ -78,12 +77,27 @@ export function SidePanel() {
     setInspectorActiveTab,
     focusInspectorTab,
     reviewNavigation,
+    openInspector,
   } = useUiShell();
-  const { back, dismiss } = useReviewNavigation();
+  const assistantTask = inspectorActiveTab === "assistant" || inspectorActiveTab === "design" || inspectorActiveTab === "chat";
+  const session = `${store.documentSessionId}:${store.collab.room ?? ""}`;
+  const [handoffs, setHandoffs] = useState<{ session: string; byScenario: ReadonlyMap<string, Handoff> } | null>(null);
+  const [outputRequest, setOutputRequest] = useState<OutputRequest | null>(null);
+  const launcherVisible = useRef(false);
+  useLayoutEffect(() => { launcherVisible.current = inspectorVisible && inspectorActiveTab === "assistant"; }, [inspectorVisible, inspectorActiveTab]);
+  useLayoutEffect(() => { setHandoffs(null); setOutputRequest(null); }, [session]);
+  const keepHandoff = (value: Handoff) => setHandoffs(previous => ({
+    session, byScenario: new Map(previous?.session === session ? previous.byScenario : []).set(value.scenarioId, value),
+  }));
+  const showGeneratedOutput = (kind: ReviewOutput) => {
+    if (!launcherVisible.current) return;
+    setOutputRequest({ kind });
+    openInspector("comments", undefined, { focus: false });
+  };
+  const { back, dismiss, inspectPreview } = useReviewNavigation();
   useReviewNavigationLifecycle();
   const previousNavigationRef = useRef(reviewNavigation.revision);
   const returnPoint = reviewNavigation.returns.at(-1);
-  const previousSelectionRef = useRef<string | null | undefined>(undefined);
   const [inspectorExpanded, setInspectorExpanded] = useState(false);
   const expandButtonRef = useRef<HTMLButtonElement>(null);
   const expandButtonFocusedRef = useRef(false);
@@ -101,7 +115,7 @@ export function SidePanel() {
   }, [inspectorActiveTab, inspectorVisible, inspectorPresentation]);
 
   useEffect(() => {
-    if ((inspectorActiveTab === "assistant" || inspectorActiveTab === "findings" || returnPoint) && window.innerWidth <= 640) setInspectorExpanded(true);
+    if ((assistantTask || inspectorActiveTab === "findings" || inspectorActiveTab === "comments" || returnPoint) && window.innerWidth <= 640) setInspectorExpanded(true);
   }, [inspectorActiveTab, returnPoint]);
 
   const selectionKey = selection
@@ -109,22 +123,25 @@ export function SidePanel() {
       ? `waypoint:${selection.edgeId}:${selection.waypointId}`
       : `${selection.kind}:${selection.id}`
     : null;
+  const lastSelection = useRef({ key: selectionKey, value: selection });
 
   useEffect(() => {
-    const previous = previousSelectionRef.current;
-    previousSelectionRef.current = selectionKey;
+    const previous = lastSelection.current;
+    lastSelection.current = { key: selectionKey, value: selection };
     if (previousNavigationRef.current !== reviewNavigation.revision) {
       previousNavigationRef.current = reviewNavigation.revision;
       return;
     }
     if (
-      previous !== undefined &&
-      previous !== selectionKey &&
+      // A direct click can select the very same object just previewed from a review.
+      (previous.key !== selectionKey || ((inspectorActiveTab === "findings" || reviewNavigation.preview?.canvasTarget) &&
+        selection !== null && previous.value !== selection)) &&
       inspectorVisible &&
       inspectorActiveTab !== "edges" &&
       inspectorActiveTab !== "changes" &&
       !inspectorPinned
     ) {
+      if (inspectPreview()) return;
       const active = inspectorHostRef.current?.ownerDocument.activeElement;
       const focusWasInInspector = !!active && inspectorHostRef.current?.contains(active);
       setInspectorActiveTab("properties", { automatic: true });
@@ -134,6 +151,7 @@ export function SidePanel() {
     }
   }, [
     selectionKey,
+    selection,
     inspectorVisible,
     inspectorActiveTab,
     inspectorPinned,
@@ -145,13 +163,11 @@ export function SidePanel() {
     setAllCommentsViewOpen(
       inspectorVisible && inspectorActiveTab === "comments",
     );
-    setAllIssuesViewOpen(inspectorVisible && inspectorActiveTab === "issues");
     setDiffViewOpen(inspectorVisible && inspectorActiveTab === "changes");
   }, [
     inspectorVisible,
     inspectorActiveTab,
     setAllCommentsViewOpen,
-    setAllIssuesViewOpen,
     setDiffViewOpen,
   ]);
 
@@ -194,7 +210,7 @@ export function SidePanel() {
             tabsRef.current.get(inspectorActiveTab)?.focus({ preventScroll: true }),
           );
         }
-      } else if (inspectorActiveTab === "assistant" || inspectorActiveTab === "findings" || returnPoint) {
+      } else if (assistantTask || inspectorActiveTab === "findings" || inspectorActiveTab === "comments" || returnPoint) {
         setInspectorExpanded(true);
       }
     };
@@ -284,14 +300,15 @@ export function SidePanel() {
     return activeScenario?.name ?? "Show all scenarios";
   }, [selection, doc.nodes, doc.edges, activeScenario]);
 
-  const findingsCount = useMemo(() => collectFindings(store).length,
-    [doc, store.documentSessionId, assistantFindings, store.assistantAnalysis, store.assistantFindingLinks]);
+  // Only what still needs triage, so the badge reaches zero when the review is done.
+  const findingsCount = useMemo(() => groupFindings(collectFindings(store)
+    .filter(finding => !finding.review.decided && isDecidable(finding))).length,
+    [doc, store.documentSessionId, assistantFindings, store.assistantAnalysis]);
   const tabs: { id: InspectorTab; label: string; count?: number }[] = [
     { id: "properties", label: "Properties" },
     { id: "findings", label: "Findings", count: findingsCount },
     { id: "edges", label: "Edges", count: activeScenario?.edgeIds.length ?? 0 },
-    { id: "issues", label: "Issues", count: doc.issues.length },
-    { id: "comments", label: "Comments", count: doc.comments.length },
+    { id: "comments", label: inspectorViewLabels.comments, count: doc.comments.length },
     ...(doc.deviations.length > 0
       ? [{
           id: "deviations" as const,
@@ -305,6 +322,8 @@ export function SidePanel() {
     { id: "data", label: "Data", count: doc.data.length },
     { id: "work", label: "Work", count: doc.workItems.length },
     { id: "assistant", label: "AI Assistant" },
+    ...(inspectorActiveTab === "design" || inspectorActiveTab === "chat"
+      ? [{ id: inspectorActiveTab, label: inspectorViewLabels[inspectorActiveTab] }] : []),
   ];
 
   const selectTab = (tab: InspectorTab, focus = false) => {
@@ -359,7 +378,7 @@ export function SidePanel() {
 
   return (
     <InspectorSurface dockWidth={clampWidth(inspectorWidth)}
-      className={`${inspectorExpanded ? "ps-inspector-expanded" : ""}${inspectorActiveTab === "assistant" ? " ps-inspector-assistant" : ""}${inspectorActiveTab === "findings" ? " ps-inspector-findings" : ""}`}>
+      className={`${inspectorExpanded ? "ps-inspector-expanded" : ""}${assistantTask ? " ps-inspector-assistant" : ""}${inspectorActiveTab === "findings" ? " ps-inspector-findings" : ""}`}>
       {inspectorPresentation === "docked" && <div
         className="ps-side-resizer"
         onPointerDown={onResizeStart}
@@ -396,12 +415,13 @@ export function SidePanel() {
                 AI Assistant
               </>
             ) : (
-              inspectorActiveTab === "findings" ? "Findings" : "Inspector"
+              inspectorActiveTab === "findings" || inspectorActiveTab === "comments" || assistantTask ? inspectorViewLabels[inspectorActiveTab] : "Inspector"
             )}
           </h2>
           <p>
             {inspectorActiveTab === "assistant"
-              ? "Security and privacy model review"
+              ? "Choose a task. Generated outputs open in Review Comment."
+              : inspectorActiveTab === "comments" ? "Review outputs and scenario discussions."
               : inspectorActiveTab === "findings" ? "STRIDE evidence. One list, one detail view." : contextLabel}
           </p>
         </div>
@@ -494,7 +514,7 @@ export function SidePanel() {
       <div
         id="ps-inspector-panel"
         className={`ps-inspector-panel${
-          inspectorActiveTab === "assistant"
+          assistantTask
             ? " ps-inspector-panel-assistant-active"
             : inspectorActiveTab === "findings" ? " ps-inspector-panel-findings-active" : ""
         }`}
@@ -517,26 +537,12 @@ export function SidePanel() {
         >
           <EdgeTable />
         </section>
-        <section
-          id="ps-inspector-panel-issues"
-          role="tabpanel"
-          tabIndex={-1}
-          aria-labelledby="ps-inspector-tab-issues"
-          hidden={inspectorActiveTab !== "issues"}
-        >
-          <AllIssuesPanel embedded />
-        </section>
-        <section
-          id="ps-inspector-panel-assistant"
-          role="tabpanel"
-          aria-labelledby="ps-inspector-tab-assistant"
-          tabIndex={0}
-          hidden={inspectorActiveTab !== "assistant"}
-        ><div className="ps-assistant-surface-body"><DesignAssistantPanel
-          visible={inspectorVisible && inspectorActiveTab === "assistant"}
-          inspectorClosed={!inspectorVisible}
-        /></div>
-        </section>
+        <div className="ps-assistant-host" hidden={!assistantTask}>
+          <div className="ps-assistant-surface-body"><DesignAssistantPanel
+            visible={inspectorVisible && assistantTask} inspectorClosed={!inspectorVisible}
+            onHandoff={keepHandoff} onOutput={showGeneratedOutput}
+          /></div>
+        </div>
         <section
           id="ps-inspector-panel-findings"
           role="tabpanel"
@@ -553,6 +559,8 @@ export function SidePanel() {
           aria-labelledby="ps-inspector-tab-comments"
           hidden={inspectorActiveTab !== "comments"}
         >
+          <ReviewOutputs handoff={handoffs?.session === session && activeScenario
+            ? handoffs.byScenario.get(activeScenario.id) ?? null : null} request={outputRequest} />
           <AllCommentsPanel embedded />
         </section>
         {doc.deviations.length > 0 && (

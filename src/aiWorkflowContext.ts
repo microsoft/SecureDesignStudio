@@ -1,6 +1,7 @@
 import type { ChangeItem } from "./diff";
 import type { PsDocument, PsFinding } from "./types";
 import { MAX_CHANGE_REVIEW_ITEMS } from "../shared/workflowContract";
+import { effectiveSeverity } from "./reviewDecisions";
 
 export interface ChangeReviewContext {
   previousFile: string | null;
@@ -42,10 +43,11 @@ export function buildHandoffSecurityState(
       .filter(issue => issue.status === "Active" && (issue.scenarioIds.length === 0 || issue.scenarioIds.includes(scenarioId)))
       .slice(0, 100)
       .map(issue => ({ title: issue.title, description: issue.description.slice(0, 1_000),
-        targetKind: issue.targetKind, targetId: issue.targetId, ...(issue.kind ? { rule: issue.kind } : {}) })),
+        targetKind: issue.targetKind, targetId: issue.targetId, ...(issue.kind ? { rule: issue.kind } : {}),
+        ...(issue.severity ? { severity: issue.severity } : {}) })),
     findings: findings.filter(finding =>
-      doc.findingAnalysis?.scenarioId === scenarioId && finding.status === "Active")
-      .map(finding => ({ title: finding.title, severity: finding.severity, category: finding.category,
+      (finding.analyzed?.scenarioId ?? doc.findingAnalysis?.scenarioId) === scenarioId && finding.status === "Active")
+      .map(finding => ({ title: finding.title, severity: effectiveSeverity(finding), category: finding.category,
         recommendation: finding.recommendation.slice(0, 1_000),
         references: finding.references.map(({ kind, id }) => ({ kind, id })) })),
     workItems: (doc.workItems ?? []).filter(item => item.decision === "accepted").slice(0, 50)

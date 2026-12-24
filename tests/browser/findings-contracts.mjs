@@ -53,7 +53,28 @@ async function load(page, model = findingsFixture()) {
 }
 
 export function registerFindingsContracts({ getHarness }) {
-  test("regression: Findings cards match Issues actions and focus exact targets without action bubbling", async () => {
+  test("regression: saved analysis context is available offline without putting results on the AI launcher", async () => {
+    await getHarness().run("regression: offline review output routing", async ({ page }) => {
+      const model = findingsFixture();
+      model.doc.findingAnalysis = { id: "fa_offline", scenarioId: "s_primary", scenarioName: "Primary",
+        createdAt: 1234, answer: "Retained assessment.", openQuestions: ["Who owns retention?"] };
+      await load(page, model);
+      const before = await savedReviewState(page);
+      await page.getByRole("tab", { name: "AI Assistant", exact: true }).click();
+      const host = page.locator(".ps-assistant-host");
+      assert.equal(await host.getByRole("button", { name: "Analyze model", exact: true }).isDisabled(), true);
+      assert.doesNotMatch(await host.innerText(), /Retained assessment|Who owns retention|Analysis snapshot|Recommended actions/);
+      await host.getByRole("button", { name: "Open Review Comment", exact: true }).click();
+      assert.equal(await findingsPanel(page).locator("[data-output]").count(), 0);
+      const output = page.getByRole("tabpanel", { name: /^Review Comment\b/ }).locator('[data-output="analysis"]');
+      await output.locator("summary").click();
+      await output.getByText("Retained assessment.", { exact: true }).waitFor();
+      await output.getByText("Who owns retention?", { exact: true }).waitFor();
+      const after = await savedReviewState(page);
+      for (const field of ["doc", "past", "future"]) assert.deepEqual(after[field], before[field]);
+    });
+  });
+  test("regression: Findings cards offer the same decisions and focus exact targets without action bubbling", async () => {
     await getHarness().run("regression: Findings card action parity", async ({ page, observations }) => {
       const model = findingsFixture();
       model.doc.nodes[0].title = model.doc.nodes[1].title = "Repeated service";
@@ -72,7 +93,7 @@ export function registerFindingsContracts({ getHarness }) {
       const panel = findingsPanel(page);
       for (const id of ["ai_card", "i_auth", "i_trace"]) {
         assert.deepEqual(await findingCard(page, id).locator(".ps-finding-card-actions button").allTextContents(),
-          ["Details", "Resolve", "Delete"], "AI, analyzer and saved issue cards use the same action row");
+          ["Details", "Fix", "Accept risk", "Not an issue"], "AI, analyzer and authored findings use the same decisions");
       }
       assert.deepEqual(await findingCard(page, "dv_scope").locator(".ps-finding-card-actions button").allTextContents(),
         ["Details", "Explain"], "Deviation source capabilities stay explanation-only");
@@ -104,58 +125,62 @@ export function registerFindingsContracts({ getHarness }) {
       const issueFocus = issue.getByRole("button", { name: /^Focus finding:/ });
       await issueFocus.focus();
       await page.keyboard.press("Enter");
-      await page.getByRole("button", { name: "Back to Findings", exact: true }).waitFor();
-      assert.equal(await page.getByRole("tab", { name: "Properties", exact: true }).getAttribute("aria-selected"), "true");
       await until(() => page.locator('.react-flow__node-process[data-id="n_api"]').getAttribute("class").then(value => /\bselected\b/.test(value)),
-        "Unpinned selection follows Properties just like Issues");
+        "Unpinned finding activation selects its exact diagram target");
+      assert.equal(await panel.isVisible(), true);
+      assert.equal(await issueFocus.evaluate(button => button === button.ownerDocument.activeElement), true);
+      assert.equal(await page.locator(".ps-review-return").count(), 0);
+      await page.locator('.react-flow__node-process[data-id="n_api"] .ps-node-title').click();
+      await page.getByRole("tabpanel", { name: "Properties", exact: true }).waitFor();
       await page.getByRole("button", { name: "Back to Findings", exact: true }).click();
-      const beforeResolve = await savedReviewState(page);
-      await issue.getByRole("button", { name: "Resolve", exact: true }).click();
+      const beforeDecision = await savedReviewState(page);
+      await issue.getByRole("button", { name: "Not an issue", exact: true }).click();
+      await issue.getByRole("button", { name: "Out of scope", exact: true }).click();
       await issue.waitFor({ state: "detached" });
-      const resolved = await savedReviewState(page);
-      assert.deepEqual(resolved.doc, { ...beforeResolve.doc, issues: beforeResolve.doc.issues.map(item =>
-        item.id === "i_trace" ? { ...item, status: "Resolved" } : item) });
-      assert.deepEqual(resolved.view, beforeResolve.view, "Resolve never acts like a card-focus click");
-      assert.equal(resolved.past.length, beforeResolve.past.length + 1);
+      const decided = await savedReviewState(page);
+      const { decision } = decided.doc.issues.find(item => item.id === "i_trace");
+      assert.deepEqual([decision.outcome, decision.dismissal], ["not-an-issue", "out-of-scope"]);
+      assert.deepEqual(decided.doc, { ...beforeDecision.doc, issues: beforeDecision.doc.issues.map(item =>
+        item.id === "i_trace" ? { ...item, status: "Resolved", decision } : item) }, "A same-title finding is never changed too");
+      assert.deepEqual(decided.view, beforeDecision.view, "A decision never acts like a card-focus click");
+      assert.equal(decided.past.length, beforeDecision.past.length + 1);
       await until(() => findingCard(page, "i_cross").getByRole("button", { name: /^Focus finding:/ })
-        .evaluate(control => control === control.ownerDocument.activeElement), "A filtered-out card leaves focus on the next record");
+        .evaluate(control => control === control.ownerDocument.activeElement), "A decided card leaves focus on the next record");
       await page.getByRole("button", { name: "Undo", exact: true }).click();
-      assert.deepEqual((await savedReviewState(page)).doc, beforeResolve.doc);
-      await page.getByRole("button", { name: "Redo", exact: true }).click();
-      assert.deepEqual((await savedReviewState(page)).doc, resolved.doc);
+      assert.deepEqual((await savedReviewState(page)).doc, beforeDecision.doc);
       await page.getByRole("tab", { name: /^Findings\b/ }).click();
-      await panel.getByLabel("Findings status").selectOption("all");
-      await issue.getByRole("button", { name: "Reopen", exact: true }).click();
-      assert.deepEqual((await savedReviewState(page)).doc, beforeResolve.doc);
 
       let confirm = false;
       const dialogs = [], unexpected = [];
       page.removeAllListeners("dialog");
       page.on("dialog", async dialog => {
-        if (dialog.type() !== "confirm" || !/^Delete this (finding|issue)/.test(dialog.message())) {
+        if (dialog.type() !== "confirm" || dialog.message() !== "Delete this finding and its replies?") {
           unexpected.push(dialog.message()); await dialog.dismiss(); return;
         }
         dialogs.push(dialog.message());
         await (confirm ? dialog.accept() : dialog.dismiss());
       });
+      for (const id of ["ai_card", "i_auth"]) {
+        await findingCard(page, id).getByRole("button", { name: "Details", exact: true }).click();
+        assert.equal(await findingDetail(page).getByRole("button", { name: "Delete", exact: true }).count(), 0,
+          "Generated findings are dismissed with a reason, because deleting them only brings them back");
+        await page.getByRole("button", { name: "Back to Findings", exact: true }).click();
+      }
+      await issue.getByRole("button", { name: "Details", exact: true }).click();
+      const remove = findingDetail(page).getByRole("button", { name: "Delete", exact: true });
       const beforeCancel = await savedReviewState(page);
-      await ai.getByRole("button", { name: "Delete", exact: true }).click();
+      await remove.click();
       const afterCancel = await savedReviewState(page);
       for (const field of ["doc", "past", "future", "view"]) assert.deepEqual(afterCancel[field], beforeCancel[field]);
       confirm = true;
-      await ai.getByRole("button", { name: "Delete", exact: true }).click();
-      await ai.waitFor({ state: "detached" });
-      const deletedAi = await savedReviewState(page);
-      assert.deepEqual(deletedAi.doc, { ...beforeCancel.doc, findings: [] }, "Deleting AI preserves model targets, issues and work");
-      await issue.getByRole("button", { name: "Delete", exact: true }).click();
-      await issue.waitFor({ state: "detached" });
-      const deletedIssue = await savedReviewState(page);
-      assert.deepEqual(deletedIssue.doc, { ...deletedAi.doc, issues: deletedAi.doc.issues.filter(item => item.id !== "i_trace") });
-      assert.ok(deletedIssue.doc.issues.some(item => item.id === "i_unknown"), "A same-title issue is never substituted or deleted");
-      assert.deepEqual(deletedIssue.view, beforeCancel.view);
-      assert.equal(dialogs.length, 3);
+      await remove.click();
+      await until(() => findingDetail(page).getAttribute("data-finding-id").then(id => id === "i_cross"), "Delete moves to the next finding");
+      const deleted = await savedReviewState(page);
+      assert.deepEqual(deleted.doc, { ...beforeCancel.doc, issues: beforeCancel.doc.issues.filter(item => item.id !== "i_trace") });
+      assert.ok(deleted.doc.issues.some(item => item.id === "i_unknown"), "A same-title finding is never substituted or deleted");
+      assert.equal(dialogs.length, 2);
       assert.deepEqual(unexpected, []);
-      observations.actions = "Card-body exact focus; independent Details/Resolve/Delete; cancel/Undo/Redo; source capability parity.";
+      observations.actions = "Card-body exact focus; independent decisions; authored-only Delete; cancel/Undo; source capability parity.";
     });
   });
 
@@ -165,7 +190,9 @@ export function registerFindingsContracts({ getHarness }) {
       const before = await savedReviewState(page);
       const panel = findingsPanel(page);
       assert.equal(await panel.getByLabel("Findings scope").inputValue(), "all");
-      assert.equal(await panel.getByLabel("Findings status").inputValue(), "attention");
+      const view = name => panel.getByRole("group", { name: "Findings view" }).getByRole("button", { name: new RegExp(`^${name}`) });
+      assert.equal(await view("Needs triage").getAttribute("aria-pressed"), "true");
+      assert.equal(await view("Needs triage").textContent(), "Needs triage (5)", "Explain-only deviations are listed but not counted");
       assert.equal(await panel.locator("tbody tr").count(), 7);
       assert.equal(await panel.locator(".ps-finding-card").count(), 6);
       assert.equal(await panel.getByRole("columnheader", { name: "Service-model deviations", exact: true }).count(), 1);
@@ -184,7 +211,7 @@ export function registerFindingsContracts({ getHarness }) {
         return heading === heading.ownerDocument.activeElement;
       }), true, "Clearing the evidence count returns focus to the results");
       assert.equal(await panel.getByLabel("Search findings", { exact: true }).inputValue(), "Trace");
-      assert.equal(await panel.getByLabel("Findings status").inputValue(), "attention");
+      assert.equal(await view("Needs triage").getAttribute("aria-pressed"), "true");
       assert.equal(await panel.locator(".ps-finding-card").count(), 1);
       await panel.getByLabel("Search findings", { exact: true }).fill("");
       await until(() => panel.locator(".ps-finding-card").count().then(count => count === 6), "clearing search restores all findings");
@@ -200,15 +227,17 @@ export function registerFindingsContracts({ getHarness }) {
       assert.equal(await panel.locator(".ps-finding-card").count(), 0);
       await panel.getByRole("status").filter({ hasText: "No current scenario is selected" }).waitFor();
       await panel.getByLabel("Findings scope").selectOption("scenario:s_archive");
-      await panel.getByLabel("Findings status").selectOption("all");
-      assert.equal(await panel.locator(".ps-finding-card").count(), 2, "Model-wide deviation plus the saved Archive finding");
+      assert.equal(await panel.locator(".ps-finding-card").count(), 1, "Model-wide deviation");
+      await view("Triaged").click();
+      assert.equal(await panel.locator(".ps-finding-card").getAttribute("data-finding-id"), "i_resolved");
+      await view("Needs triage").click();
       await panel.getByLabel("Findings source").selectOption("service");
       assert.equal(await panel.locator(".ps-finding-card").count(), 1);
       await panel.getByRole("button", { name: "STRIDE Unclassified, Service-model deviations: 1 finding", exact: true }).click();
       await findingCard(page, "dv_scope").getByRole("button", { name: "Details", exact: true }).click();
       await findingDetail(page).getByRole("heading", { name: "What was found", exact: true }).waitFor();
       assert.match(await findingDetail(page).innerText(), /Unclassified/);
-      for (const action of ["Resolve", "Reopen", "Delete"]) {
+      for (const action of ["Fix", "Accept risk", "Not an issue", "Reopen", "Delete"]) {
         assert.equal(await findingDetail(page).getByRole("button", { name: action, exact: true }).count(), 0,
           "The common detail must preserve the deviation explanation-only workflow");
       }
@@ -248,7 +277,11 @@ export function registerFindingsContracts({ getHarness }) {
       const target = detail.getByRole("button", { name: /^View affected element:/ });
       await target.click();
       await until(() => page.locator('.react-flow__node-process[data-id="n_api"]').getAttribute("class").then(value => /\bselected\b/.test(value)), "exact target not its title twin");
-      assert.equal(await scenario.inputValue(), "s_primary");
+      await detail.getByRole("heading", { name: "Trace readers can access customer identifiers" }).waitFor();
+      assert.deepEqual((await savedReviewState(page)).view.filter, before.view.filter, "A preview reveals a filtered target without clearing filters");
+      assert.equal(await target.evaluate(control => control === control.ownerDocument.activeElement), true);
+      await page.locator('.react-flow__node-process[data-id="n_api"] .ps-node-title').click();
+      await page.getByRole("tabpanel", { name: "Properties", exact: true }).waitFor();
       await page.getByRole("button", { name: "Back to finding", exact: true }).click();
       await until(() => target.evaluate(element => element === element.ownerDocument.activeElement), "common-detail target focus restored");
       assert.equal(await scenario.inputValue(), "s_archive");
@@ -260,19 +293,15 @@ export function registerFindingsContracts({ getHarness }) {
       const after = await savedReviewState(page);
       for (const field of ["doc", "past", "future", "view"]) assert.deepEqual(after[field], before[field], field);
       await title.click();
-      await detail.getByRole("button", { name: "Edit issue and replies", exact: true }).click();
-      const row = page.locator('#ps-inspector-panel-issues [data-review-id="i_trace"]');
-      await row.getByPlaceholder("Reply…").fill("Unsent exact issue reply");
-      await page.getByRole("button", { name: "Back to finding", exact: true }).click();
-      await detail.getByRole("button", { name: "Edit issue and replies", exact: true }).click();
-      assert.equal(await row.getByPlaceholder("Reply…").inputValue(), "Unsent exact issue reply");
-      await row.getByRole("button", { name: "Edit", exact: true }).click();
-      await row.getByLabel("Title", { exact: true }).fill("Revised trace finding");
-      await row.getByRole("button", { name: "Save", exact: true }).click();
-      await page.getByRole("button", { name: "Back to finding", exact: true }).click();
+      const editor = panel.locator('[data-finding-editor="i_trace"]');
+      await editor.getByPlaceholder("Reply…").fill("Unsent exact reply");
+      await page.getByRole("button", { name: "Back to Findings", exact: true }).click();
+      await title.click();
+      assert.equal(await editor.getByPlaceholder("Reply…").inputValue(), "Unsent exact reply", "Leaving a finding keeps its draft");
+      await editor.getByRole("button", { name: "Edit", exact: true }).click();
+      await editor.getByLabel("Title", { exact: true }).fill("Revised trace finding");
+      await editor.getByRole("button", { name: "Save", exact: true }).click();
       await detail.getByRole("heading", { name: "Revised trace finding", exact: true }).waitFor();
-      await detail.getByRole("button", { name: "Resolve", exact: true }).click();
-      assert.equal((await savedReviewState(page)).doc.issues.find(issue => issue.id === "i_trace").status, "Resolved");
       await detail.getByRole("button", { name: "Findings list", exact: true }).click();
       await panel.getByLabel("Search findings", { exact: true }).fill("");
       await findingCard(page, "dv_scope").getByRole("button", { name: "Details", exact: true }).click();
@@ -283,6 +312,68 @@ export function registerFindingsContracts({ getHarness }) {
       await page.getByRole("button", { name: "Back to finding", exact: true }).click();
       await detail.getByRole("button", { name: "Explain and view source details", exact: true }).click();
       assert.equal(await deviation.getByLabel(/^Explanation/).inputValue(), "Retain this unsent explanation.");
+    });
+  });
+
+  test("regression: grouped analyzer findings take one decision, Work links back and Next walks the queue", async () => {
+    await getHarness().run("regression: grouped triage and Next", async ({ page, observations }) => {
+      const model = findingsFixture();
+      model.doc.issues = model.doc.issues.filter(issue => ["i_trace", "i_cross"].includes(issue.id));
+      model.doc.deviations = [];
+      await load(page, model);
+      await page.locator('button[aria-controls="ps-command-menu-review"]').click();
+      assert.equal(await page.getByRole("menuitem", { name: /^Issues/ }).count(), 0, "Findings is the only review list");
+      await page.getByRole("menuitem", { name: "Analyze", exact: true }).click();
+      const panel = findingsPanel(page);
+      const group = panel.locator('[data-finding-section="gap"] .ps-finding-group').filter({ hasText: "Edge has no data attached" });
+      await group.waitFor();
+      const before = await savedReviewState(page);
+      const affected = before.doc.issues.filter(issue => issue.kind === "Edge_must_have_data");
+      assert.ok(affected.length > 1);
+      await group.getByRole("button", { name: `Fix all ${affected.length}`, exact: true }).click();
+      assert.equal(await group.getByRole("button", { name: "Create Task", exact: true }).isDisabled(), true, "ADO needs a severity");
+      await group.getByLabel("Severity", { exact: true }).selectOption("medium");
+      await group.getByRole("button", { name: "Create Task", exact: true }).click();
+      await group.waitFor({ state: "detached" });
+      const fixed = await savedReviewState(page);
+      assert.equal(fixed.doc.workItems.length, before.doc.workItems.length + 1, "One decision creates one work item");
+      assert.equal(fixed.past.length, before.past.length + 1);
+      const work = fixed.doc.workItems.at(-1);
+      assert.deepEqual([work.decision, work.workItemType, work.severity], ["accepted", "Task", "3 - Medium"]);
+      assert.ok(fixed.doc.issues.filter(issue => issue.kind === "Edge_must_have_data")
+        .every(issue => issue.decision.workItemId === work.id && issue.status === "Active" && issue.severity === "medium"));
+      await page.locator('button[aria-controls="ps-command-menu-review"]').click();
+      await page.getByRole("menuitem", { name: "Analyze", exact: true }).click();
+      assert.equal(await group.count(), 0, "Running Analyze again does not bring back decided findings");
+      assert.deepEqual((await savedReviewState(page)).doc.issues, fixed.doc.issues);
+
+      const queue = await panel.locator("[data-finding-entry]").evaluateAll(rows => rows.map(row => row.dataset.findingId));
+      await panel.locator("[data-finding-details]").first().click();
+      const detail = findingDetail(page), review = detail.getByRole("group", { name: "Review decision" });
+      for (const [index, id] of queue.entries()) {
+        await until(() => detail.getAttribute("data-finding-id").then(value => value === id), `Next opens ${id}`);
+        await review.getByText(`${index + 1} of ${queue.length}`, { exact: true }).waitFor();
+        if (index < queue.length - 1) await review.getByRole("button", { name: "Next", exact: true }).click();
+      }
+      assert.equal(await review.getByRole("button", { name: "Next", exact: true }).isDisabled(), true);
+      await page.getByRole("button", { name: "Back to Findings", exact: true }).click();
+      await until(() => page.evaluate(id => document.activeElement?.closest("[data-finding-entry]")?.dataset.findingId === id, queue.at(-1)),
+        "Back returns to the finding being read, not where the visit began");
+
+      await panel.getByRole("button", { name: /^Triaged/ }).click();
+      await panel.locator('[data-finding-section="fix"]').getByRole("button", { name: "Open work item", exact: true }).click();
+      const card = page.locator(`#ps-inspector-panel-work [data-review-id="${work.id}"]`);
+      await card.getByRole("button", { name: "Edge has no data attached", exact: true }).click();
+      await detail.getByRole("heading", { name: "Edge has no data attached", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Back to Work", exact: true }).click();
+      page.removeAllListeners("dialog");
+      page.on("dialog", dialog => dialog.accept());
+      await card.getByRole("button", { name: /^Delete work item/ }).click();
+      await page.getByRole("tab", { name: /^Findings\b/ }).click();
+      await page.locator(".ps-findings").getByRole("button", { name: "Findings list", exact: true }).click();
+      await panel.getByRole("button", { name: /^Needs triage/ }).click();
+      await group.getByText(/linked work item was deleted/).waitFor();
+      observations.queue = queue;
     });
   });
 
@@ -302,7 +393,7 @@ export function registerFindingsContracts({ getHarness }) {
       await title.focus();
       await child.keyboard.press("Enter");
       await findingDetail(child).getByRole("button", { name: /^View affected element:/ }).click();
-      await child.getByRole("button", { name: "Back to finding", exact: true }).click();
+      assert.equal(await findingDetail(child).isVisible(), true, "Preview in the main canvas leaves the popup on the same detail");
       await child.getByRole("button", { name: "Back to Findings", exact: true }).click();
       await until(() => title.evaluate(element => element === element.ownerDocument.activeElement), "popup Back focus");
       await child.close();

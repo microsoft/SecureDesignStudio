@@ -433,10 +433,11 @@ export function FlowEdge({
           });
         }
       };
-      const onUp = () => {
+      const onUp = (event: PointerEvent) => {
         document.removeEventListener("pointermove", onMove);
         document.removeEventListener("pointerup", onUp);
         document.removeEventListener("pointercancel", onUp);
+        if (!moved && event.type === "pointerup") setSelection({ kind: "edge", id });
       };
       document.addEventListener("pointermove", onMove);
       document.addEventListener("pointerup", onUp);

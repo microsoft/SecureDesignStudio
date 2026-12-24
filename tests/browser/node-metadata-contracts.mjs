@@ -28,13 +28,13 @@ export function registerNodeMetadataContracts({ getHarness, exportModel }) {
           await page.setViewportSize({ width, height: 900 });
           for (const tab of ["General / Security", "Privacy"]) {
             await properties.getByRole("tab", { name: new RegExp(`^${tab}`) }).click();
-            const issues = properties.getByRole("group", { name: /^Issues/ });
-            const issueBox = await issues.boundingBox();
+            const findings = properties.getByRole("group", { name: /^Findings/ });
+            const findingsBox = await findings.boundingBox();
             const metadataBox = await metadata.boundingBox();
             const deleteBox = await properties.getByRole("button", { name: `Delete ${target}`, exact: true }).boundingBox();
-            assert.ok(issueBox && metadataBox && deleteBox);
-            assert.ok(metadataBox.y >= issueBox.y + issueBox.height,
-              `${target} metadata must be below Issues on ${tab} at ${width}px`);
+            assert.ok(findingsBox && metadataBox && deleteBox);
+            assert.ok(metadataBox.y >= findingsBox.y + findingsBox.height,
+              `${target} metadata must be below Findings on ${tab} at ${width}px`);
             assert.ok(deleteBox.y >= metadataBox.y + metadataBox.height,
               "The delete action remains after custom metadata");
             assert.equal(await reference.inputValue(), "Saved reference");
@@ -44,7 +44,7 @@ export function registerNodeMetadataContracts({ getHarness, exportModel }) {
 
         await page.setViewportSize({ width: 1366, height: 900 });
         await reference.fill("Edited reference");
-        await page.getByRole("tab", { name: /^Issues/ }).click();
+        await page.getByRole("tab", { name: /^Findings\b/ }).click();
         await page.getByRole("tab", { name: /^Properties/ }).click();
         assert.equal(await reference.inputValue(), "Edited reference");
         const saved = await exportModel(page);

@@ -460,8 +460,19 @@ function InnerDiagram() {
       else cur.resolved += 1;
       counts.set(key, cur);
     }
+    // AI suggestions mark the canvas only once a reviewer has decided them.
+    for (const finding of doc.findings ?? []) {
+      const target = finding.focusReference;
+      if (!finding.decision || finding.decision.reopened || !target) continue;
+      if (activeScenario && (finding.analyzed?.scenarioId ?? doc.findingAnalysis?.scenarioId) !== activeScenario.id) continue;
+      const key = `${target.kind}:${target.id}`;
+      const cur = counts.get(key) ?? { active: 0, resolved: 0 };
+      if (finding.status === "Active") cur.active += 1;
+      else cur.resolved += 1;
+      counts.set(key, cur);
+    }
     return counts;
-  }, [doc.issues, activeScenario]);
+  }, [doc.issues, doc.findings, doc.findingAnalysis, activeScenario]);
 
   const edgeClassificationVisuals = useMemo(() => {
     const presentations = new Map(classificationLibrary.classifications.flatMap(

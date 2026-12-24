@@ -1,6 +1,7 @@
 import { strToU8, zipSync } from "fflate";
-import type { AssistantAnalysisSnapshot, AssistantFinding } from "./designAssistant";
+import type { AssistantAnalysisSnapshot } from "./designAssistant";
 import { ISSUE_NOT_EVALUATED_LABELS, type PsDocument, type PsFinding } from "./types";
+import { decisionSummary } from "./reviewDecisions";
 import { formatGuidanceReferences } from "./aiDesignGuidance";
 import type { ChangeItem } from "./diff";
 import { ADO_CSV_COLUMNS, type AdoWorkExport } from "./adoExport";
@@ -69,8 +70,7 @@ const STYLES = `${XML}<styleSheet xmlns="${SML}">
 
 export function createFindingsWorkbook(
   doc: PsDocument,
-  findings: readonly (AssistantFinding | PsFinding)[],
-  acceptedIds: ReadonlySet<string>,
+  findings: readonly PsFinding[],
   analysis: AssistantAnalysisSnapshot | null,
   exportedAt = new Date(),
   comparison: { fileName: string | null; changes: readonly ChangeItem[] } = { fileName: null, changes: [] },
@@ -101,7 +101,7 @@ export function createFindingsWorkbook(
         ["AI analysis scenario", analysis ? `${analysis.scenarioName} (${analysis.scenarioId})` : "Not recorded"],
         ["AI analysis UTC", timestamp(analysis?.createdAt)],
         ["AI analysis answer", analysis?.answer ?? ""],
-        ["Interpretation", "AI findings are unverified proposals. Accepted findings also appear as separate saved issues when applicable; no records are deduplicated."],
+        ["Interpretation", "AI findings are unverified proposals; Decision records the reviewer's choice. Older models can also hold a separate issue created from an AI finding. No records are deduplicated."],
         ["Long text", "Values beyond Excel's cell length limit are preserved in numbered parts in the Long text sheet. No text is silently truncated."],
         ["Safety", "All values, including URLs and formula-like text, are text cells. This workbook contains no formulas, macros or external links."],
         ["Editable model", "Keep the native .tma file as the editable model backup. This workbook is a review snapshot."],
@@ -109,27 +109,31 @@ export function createFindingsWorkbook(
     },
     {
       name: "AI findings",
-      headers: ["Finding ID", "Severity", "Category", "Title", "Rationale", "Recommended action", "Accepted", "Analysis scenario", "References", "Guidance provenance", "Work Item Type", "Weakness Type", "Status"],
-      widths: [26, 13, 22, 42, 64, 64, 15, 32, 54, 64, 20, 55, 14],
+      headers: ["Finding ID", "Severity", "Category", "Title", "Rationale", "Recommended action", "Decision", "Analysis scenario", "References", "Guidance provenance", "Work Item Type", "Weakness Type", "Status", "Reviewer severity", "Decided UTC", "Work item ID"],
+      widths: [26, 13, 22, 42, 64, 64, 45, 32, 54, 64, 20, 55, 14, 20, 27, 26],
       rows: findings.map(finding => [
         finding.id, finding.severity, finding.category, finding.title, finding.rationale, finding.recommendation,
-        acceptedIds.has(finding.id) ? "Yes" : "No",
-        analysis ? `${analysis.scenarioName} (${analysis.scenarioId})` : "Not recorded",
+        finding.decision ? decisionSummary(finding.decision) : finding.accepted ? "Accepted before decisions were recorded" : "",
+        finding.analyzed ? `${finding.analyzed.scenarioName} (${finding.analyzed.scenarioId})`
+          : analysis ? `${analysis.scenarioName} (${analysis.scenarioId})` : "Not recorded",
         finding.references.map(reference => `${reference.kind}: ${reference.label} (${reference.id})`).join("\n"),
         formatGuidanceReferences(finding.guidanceReferences).trim(),
-        finding.workItemType ?? "", finding.weaknessType ?? "", "status" in finding ? finding.status : "Active",
+        finding.workItemType ?? "", finding.weaknessType ?? "", finding.status ?? "Active",
+        finding.reviewSeverity ?? "", timestamp(finding.decision?.decidedAt), finding.decision?.workItemId ?? "",
       ]),
     },
     {
       name: "Issues",
-      headers: ["Issue ID", "Status", "Origin", "Analyzer rule", "Evaluation state", "Title", "Description", "Justification", "Target kind", "Target ID", "Target name", "Scenarios", "Created UTC", "Resolution guidance", "Guidance provenance"],
-      widths: [26, 14, 23, 30, 38, 42, 70, 55, 14, 26, 35, 40, 27, 45, 64],
+      headers: ["Issue ID", "Status", "Origin", "Analyzer rule", "Evaluation state", "Title", "Description", "Justification", "Target kind", "Target ID", "Target name", "Scenarios", "Created UTC", "Resolution guidance", "Guidance provenance", "Severity", "Decision", "Decided UTC", "Work item ID"],
+      widths: [26, 14, 23, 30, 38, 42, 70, 55, 14, 26, 35, 40, 27, 45, 64, 14, 45, 27, 26],
       rows: doc.issues.map(issue => [
         issue.id, issue.status, issue.origin ?? (issue.kind ? "Analyzer" : "Manual / accepted finding"),
         issue.kind ?? "", issue.notEvaluatedReason ? ISSUE_NOT_EVALUATED_LABELS[issue.notEvaluatedReason] : "",
         issue.title, issue.description, issue.justification ?? "", issue.targetKind, issue.targetId,
         targetName(issue.targetKind, issue.targetId), scenarios(issue.scenarioIds),
         timestamp(issue.createdAt), issue.resolutionLink ?? "", formatGuidanceReferences(issue.guidanceReferences).trim(),
+        issue.severity ?? "", issue.decision ? decisionSummary(issue.decision) : "",
+        timestamp(issue.decision?.decidedAt), issue.decision?.workItemId ?? "",
       ]),
     },
     {

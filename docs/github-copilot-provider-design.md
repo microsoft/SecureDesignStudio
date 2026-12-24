@@ -19,7 +19,7 @@ Prefer the official SDK and its supported authentication over a community wrappe
 
 ## Provider controls and model selection
 
-- The [provider selector](../src/components/AiProviderSelector.tsx) sits above the AI Assistant tabs (AI Analysis, Design with AI, Chat) and is shared by all of them. It shows the selected provider's status, **Refresh providers** and actionable errors. Unavailable alternatives are disabled, without an **Other provider setup** disclosure.
+- The [provider selector](../src/components/AiProviderSelector.tsx) is shared by AI Analysis, Design with AI and Chat. It shows the selected provider's status, **Refresh providers** and actionable errors. Unavailable alternatives are disabled, without an **Other provider setup** disclosure.
 - Keep setup instructions in the [guide](bring-your-own-ai.md). **[About](../src/components/AboutDialog.tsx) > Design Assistant service** shows the configured endpoint, provider, data sharing and subscription information. The AI Assistant pane reports invalid or disabled services, not successful configuration.
 - The local capabilities GET calls `listModels()` on the authenticated SDK client. Return only distinct IDs and display names, omitting disabled models and the `auto` routing option. Launcher preflight remains authentication-only. Discovery failure leaves the default usable and offers a refresh.
 - Show **Model** next to the provider selector, above the tabs of the [AI Assistant](../src/components/DesignAssistantPanel.tsx), only for GitHub Copilot ([`CopilotModelPicker`](../src/components/CopilotModelPicker.tsx)). Start on **GitHub Copilot default**. Keep the selection in the pane, outside the diagram and saved provider preference. Send it with AI Analysis, Design with AI (plan, design and diagram-draft requests), the developer hand-off and Chat.
@@ -28,16 +28,16 @@ Prefer the official SDK and its supported authentication over a community wrappe
 
 ## Analysis snapshot across providers
 
-The [snapshot](../src/components/AnalysisSnapshot.tsx) replaces the narrative
-paragraph with a brief derived from saved AI findings, not a second AI call.
-The same review UI works with all providers. Chat and design responses are unchanged.
+All providers use [Review outputs](../src/components/ReviewOutputs.tsx) in
+**Review Comment**, alongside reviewer discussions. The Assistant is a launcher: it displays no summaries, finding
+counts or recommendations. Chat and design previews have their own task views.
 
-- Keep the analyzed scenario, original node and flow counts, total AI findings, open severity counts and **Review first** headline visible when collapsed. Use the highest open severity and preserve review order for ties. Show **No open AI findings** when none remain, not a claim that the design is secure.
-- Show every open Critical and High recommendation by default. Medium and Low have expandable groups with counts. **Show all actions** reveals every retained open action. Resolving, reopening or deleting a finding updates the brief without inference.
-- **View finding** uses the [existing review navigation](../src/reviewNavigation.ts) to open the exact finding in its snapshot. Returning restores the reading position, focus and expanded groups. Evidence, work items and review decisions stay in Findings.
-- Ask for uncertainty that affects an action in its recommendation. The same analysis response supplies two [validated plain-text lists](../shared/designContract.ts): `openQuestions` for **Missing from the diagram** and `coverageNotes` for **Good to know**. Missing documentation is not evidence that a control is absent. Omit empty sections. There is no original-response dropdown.
-- [Save](../src/findings.ts) the notes, analyzed scope counts and any truncation warning with the review. Keep the answer for existing finding evidence and exports. Later diagram edits do not rewrite the snapshot; re-analysis replaces it as one undoable change.
-- The UI has no action cap. The API retains up to 25 findings and sets `findingsTruncated` when it receives more, displaying **Partial review** even when collapsed. Copilot gets the limit in a schema description instead of `maxItems`, which some model routes reject. Application validation still enforces the limit.
+- Analysis context shows the saved answer, analyzed scenario, original scope counts,
+  open questions and coverage. Missing documentation does not prove a control is absent.
+- **Triage this scenario’s AI findings** filters the existing severity-ordered queue.
+  No additional inference is needed. Decisions, links to Work and exact-ID diagram
+  navigation belong to that queue, not a second list of AI recommendations.
+- The API still retains up to 25 findings and flags truncated responses as **Partial review**.
 
 ## Authentication and isolation
 

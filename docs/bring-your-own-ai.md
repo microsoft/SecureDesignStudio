@@ -377,8 +377,9 @@ a completed, validated answer after such a notification, but still requires a
 completed answer item and turn, rejects fatal events, and discards every tool
 attempt. Diagnostics do not relax these restrictions.
 
-The **AI Analysis**, **Design with AI** and **Chat** tabs of the AI Assistant
-share one **AI provider** selector above the tabs. Unavailable providers are marked and disabled; **Refresh providers**
+**AI Analysis**, **Design with AI** and **Chat** share one **AI provider** selector.
+The Assistant launches these tasks; review outputs open in **Review Comment**, findings are triaged in **Findings**, and
+Chat and Design with AI have their own views. Unavailable providers are marked and disabled; **Refresh providers**
 rechecks installation/sign-in without making an inference request. The selector
 is locked while any tab has a pending request. Switching resets the
 conversation; it does not alter the diagram, findings already accepted as
@@ -609,8 +610,8 @@ These AI workflows use the same endpoint and selected provider:
 - **Build model from diagram** sends a normal design request, plus the diagram
   text (up to 60,000 characters) as `SOURCE_DIAGRAM`.
 - **Generate security requirements** (`mode` `handoff`) sends the scenario
-  review context, plus the titles and descriptions of the scenario's active
-  Issues, active AI findings and accepted Work items. Its output reservation
+  review context, plus the titles, descriptions and severity of the scenario's
+  open findings and accepted Work items. Its output reservation
   is 8,000 tokens.
 - **Review impact with AI** sends a normal AI Analysis request, plus up to 200
   change descriptions from **Compare to previous** and the baseline file name.

@@ -1037,8 +1037,33 @@ export interface IssueReply {
 
 export type IssueStatus = "Active" | "Resolved";
 
+export type FindingSeverity = AssistantFinding["severity"];
+export type ReviewOutcome = "fix" | "accept-risk" | "not-an-issue";
+export type DismissalReason = "duplicate" | "false-positive" | "out-of-scope";
+
+// One reviewer decision on an issue or AI finding. `status` stays in step for
+// readers that only know Active/Resolved: Fix remains Active, the others Resolve.
+export interface ReviewDecision {
+  outcome: ReviewOutcome;
+  decidedAt: number;
+  reason?: string;
+  owner?: string;
+  dismissal?: DismissalReason;
+  workItemId?: string;
+  // AI findings only: fingerprint of the referenced model facts when decided.
+  evidence?: string;
+  // Set when the finding returns to the queue; the earlier decision stays readable.
+  reopened?: "evidence" | "reviewer";
+}
+
 export interface PsFinding extends AssistantFinding {
   status: IssueStatus;
+  decision?: ReviewDecision;
+  // Reviewer rating. The AI's own severity is kept for provenance.
+  reviewSeverity?: FindingSeverity;
+  // The analysis that last reported this finding; findings from several scenarios coexist.
+  analyzed?: { scenarioId: string; scenarioName: string; at: number };
+  // Read-only marker from reviews saved before decisions existed.
   accepted?: boolean;
   // Capture exact targets with the analysis; deletion must not promote another reference.
   focusReference?: AssistantReference;
@@ -1097,6 +1122,9 @@ export interface PsIssue {
   title: string;
   description: string;
   status: IssueStatus;
+  // Set by a reviewer. Absent means not rated, never low.
+  severity?: FindingSeverity;
+  decision?: ReviewDecision;
   createdAt: number;
   replies: IssueReply[];
   // Optional URL to remediation guidance. Auto-generated rules may set this
@@ -1204,7 +1232,8 @@ export interface PsDocument {
   data: PsData[];
   comments: PsComment[];
   issues: PsIssue[];
-  // Latest completed AI review. Missing in older documents; an empty list is explicit deletion.
+  // AI findings from every reviewed scenario; findingAnalysis is the latest run.
+  // Missing in older documents; an empty list is explicit deletion.
   findings?: PsFinding[];
   findingAnalysis?: PsFindingAnalysis;
   deviations: PsDeviation[];

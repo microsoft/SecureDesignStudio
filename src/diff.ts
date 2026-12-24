@@ -192,6 +192,7 @@ export function diffDocuments(
     const before = previousNotes.get(id), after = currentNotes.get(id);
     if (before && after && before.title === after.title && before.description === after.description &&
         (before.justification ?? "") === (after.justification ?? "") && before.status === after.status &&
+        before.severity === after.severity && JSON.stringify(before.decision) === JSON.stringify(after.decision) &&
         before.targetKind === after.targetKind && before.targetId === after.targetId &&
         sameSet(before.scenarioIds, after.scenarioIds)) continue;
     const note = after ?? before!;

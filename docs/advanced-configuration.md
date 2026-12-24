@@ -270,8 +270,8 @@ authentication, or classification. Choose **Apply** to use your draft filters,
 or Cancel/Escape to discard them. **Clear all** removes filters immediately.
 Filters do not delete anything or restrict the whole-document Analyze check.
 
-Use inspector tabs for Properties, Edges, Issues, Comments, Changes, Data,
-Work, and Findings, with additional tabs when relevant. Pin a tab to keep it
+Use inspector tabs for Properties, Findings, Edges, Review Comment, Changes, Data,
+and Work, with additional tabs when relevant. Pin a tab to keep it
 open as you select other items. Unpin it to let selection return you to details.
 **View > Inspector** closes or reopens the panel.
 
@@ -311,24 +311,25 @@ scenario's review context, not just selected or filtered items.
 See [Bring your own AI](bring-your-own-ai.md) and
 [advanced configuration](advanced-configuration.md).
 
-Select a finding heading or **Focus** to center a referenced object.
-Pin the inspector if you want to keep the findings visible while navigating.
-In the [analysis snapshot](user-guide.md#read-the-analysis-snapshot),
-**View finding** opens an action's exact record. **Review findings** opens
-the combined Findings list. Choose **Show all actions** to see every open
-recommendation from the saved AI review without another inference request.
-Missing objects are shown as unavailable.
+Select a finding heading or a diagram reference to center the object while
+keeping the current Findings view, even when unpinned. Selecting the object
+directly on the canvas opens Properties unless you pinned the inspector.
+In **Review Comment → Review outputs**, [Analysis context](user-guide.md#read-the-analysis-snapshot)
+shows the saved summary and coverage. **Triage this scenario’s AI findings**
+opens its recommendations in the existing list without another inference request.
+Missing objects are shown as unavailable. The AI Assistant launches tasks; Chat
+and Design with AI open their own inspector views.
 
-Use **Resolve** to record your review decision, **Reopen** to revisit it,
-or **Delete** to remove an AI finding after confirmation.
-Resolving does not fix the system. Deleting does not remove Issues or Work items
-already created from that finding. These actions support Undo and Redo.
+Use **Fix**, **Accept risk** or **Not an issue** to record your decision, and
+**Reopen** to revisit it. See [Triage a finding](user-guide.md#triage-a-finding).
+A decision does not fix the system. These actions support Undo and Redo.
 
 Completed AI findings and their analyzed scenario are saved with the model
-and can be read offline. **Analyze model** in the AI panel replaces the saved
-AI results; Undo restores the previous set. **Simulate breach**, beside Analyze model in AI Analysis, uses active
-findings from that saved analysis to illustrate a path through connected
-flows. It does not execute an attack or verify exploitability. Navigating
+and can be read offline. **Analyze model** keeps decisions and other scenarios'
+findings; Undo restores the previous review. **Simulate breach** illustrates
+a path through connected flows using the scenario's active findings. It does
+not execute an attack or verify exploitability. Its Bug and Task actions link
+remediation to the originating findings without creating it twice. Navigating
 the diagram does not automatically refresh the analysis.
 
 Chat and unsent drafts are not saved in `.tma` or shared with collaborators.
@@ -470,7 +471,7 @@ See [Custom Libraries](custom-libraries.md) for setup and trust requirements.
 
 **Review > Analyze** runs local checks across the **whole document**, not just
 the visible scenario. It adds request data to receiving targets and response
-data to receiving sources, then opens Issues.
+data to receiving sources, then opens Findings.
 
 Checks can identify missing data or retention, authentication incompatibilities,
 missing required caller IDs, communication questions, and receiver-policy
@@ -478,23 +479,26 @@ problems. The standard app does not require a node asset ID; a Custom Library
 can add that requirement.
 
 Open a finding, read its explanation, locate the object, correct the model,
-and Analyze again. Findings that still apply keep their review status and
-discussion. Findings that no longer apply are removed when their rule can fully
-check the target. Manual issues and comments are not removed by Analyze.
+and Analyze again. Findings that still apply keep their decision, severity and
+discussion. If the rule now reports something different, or also applies in
+another scenario, the finding returns to **Needs triage**. Findings that no
+longer apply are removed when their rule can fully check the target. Threat
+notes and comments are not removed by Analyze.
 Save a review snapshot if you need to preserve earlier results.
 
 **Not re-evaluated** means the app could not check an existing finding, for
 example because its rule or required policy is unavailable.
 It keeps the finding and warning rather than treating missing information as a
 pass. Restore the needed library or definition and Analyze again.
-Search Issues for `not re-evaluated` to find these records.
+Search Findings for `not re-evaluated` to find these records.
 If Analyze itself fails, it reports an error and leaves the model unchanged.
 
-**Review > Issues** offers All, Active, and Resolved views.
-Resolve records your decision, not proof of a fix. Local issues have review
-status; AI findings also have a suggested severity for you to assess.
+**Review > Findings** separates **Needs triage** from **Triaged**.
+A decision is a review record, not proof of a fix. You can adjust a suggested
+AI severity or rate an analyzer finding or saved note. Service-model deviations
+are explanation-only.
 
-Use **Review > Comments** for scenario discussion and **Model > Work Items**
+Use **Review > Review Comment** for generated review outputs and scenario discussion, and **Model > Work Items**
 for actions and tracker links.
 **Review > Deviations** shows differences recorded by service-evidence reviews.
 Every deviation needs an explanation. You can edit that explanation, but the
@@ -513,8 +517,8 @@ comparison found no differences; it does not mean a security review passed.
 Analyze does not inspect deployed resources or scan for live vulnerabilities.
 Check flow direction and order, boundaries, classifications, real configuration,
 and unresolved policy questions separately.
-Review AI recommendations before **Create issue / Create work item**.
-AI severity does not transfer to ordinary issues.
+Review AI recommendations before you choose **Fix**.
+AI severity is a suggestion; set your own in **Details**.
 
 Before sharing, review scenario membership, authentication, data and retention,
 boundary assumptions, and open actions. Analyze and save a named `.tma`.
@@ -1208,13 +1212,12 @@ against source or deployment facts: this is not a live vulnerability database
 lookup or security certification.
 
 Completed AI findings and their analysis snapshot are saved model data, including
-unaccepted findings, Active/Resolved status, classification, accepted-state
-feedback, scope counts, open questions and coverage notes.
-Native files, autosave, standalone HTML and current collaboration peers
-retain them. Resolve/Reopen and confirmed Delete are undoable. **Create issue**
-and **Create work item** make separate saved copies; deleting a finding never
-deletes those copies. A new AI analysis replaces the saved review and can be
-undone. Chat, drafts, provider choice and return navigation remain transient or
+untriaged findings, decisions, reviewer severity, classification, scope counts,
+open questions and coverage notes. Native files, autosave, standalone HTML and
+current collaboration peers retain them. Decisions are undoable. **Fix** creates
+a linked work item; deleting that item returns the finding to **Needs triage**.
+A new AI analysis keeps decisions and other scenarios' findings, replaces that
+scenario's untriaged findings, and can be undone. Chat, drafts, provider choice and return navigation remain transient or
 profile-local. The deterministic **Review > Analyze** needs none of this service
 setup and remains a separate operation.
 

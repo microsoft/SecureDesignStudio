@@ -12,7 +12,8 @@ export interface BreachSimulationPlan {
   title: string;
   severity: "critical" | "high" | "medium" | "low";
   steps: AssistantReference[];
-  mitigations: string[];
+  // Each protection keeps the exact saved findings it came from, so Work can link back.
+  mitigations: Array<{ text: string; findingIds: string[] }>;
 }
 
 type SimulationStatus = "idle" | "playing" | "paused" | "complete";

@@ -37,6 +37,7 @@ import {
   nodeTypeDefFor,
 } from "./policy";
 import { PROTOCOL_TYPE_DEFS, resolveProtocolReference, type ProtocolTypeDef } from "./protocols";
+import { reopenForEvidence } from "./reviewDecisions";
 
 // Output of a single analyzer rule: one expected issue per (kind, target).
 // `scenarioIds` is the set of scenarios in which the rule currently triggers.
@@ -72,6 +73,14 @@ export const ANALYZER_RULES = {
   },
 } as const;
 export type AnalyzerRuleId = keyof typeof ANALYZER_RULES;
+
+// Missing or ambiguous diagram facts, not policy conflicts. Unlisted kinds stay security concerns.
+export const MODEL_GAP_KINDS: ReadonlySet<string> = new Set([
+  "Edge_must_have_data", "Node_retention_missing", "Edge_multiple_auth_methods",
+  "Edge_authentication_definition_review", "Node_missing_deferred_geo", "Node_missing_deferred_retention",
+  "Edge_missing_application_id", "Edge_invalid_application_id",
+  "Edge_protocol_guidance_missing", "Edge_protocol_definition_conflict",
+]);
 const ALL_RULE_IDS = Object.keys(ANALYZER_RULES) as AnalyzerRuleId[];
 const RETIRED_IDENTITY_FINDING_KINDS = new Set([
   "Edge_missing_production_identity", "Edge_invalid_production_identity",
@@ -86,8 +95,9 @@ const RETIRED_IDENTITY_FINDING_KINDS = new Set([
 //  - Untyped issues (no `kind`) are never touched.
 //  - For each rule that triggers, if an issue with the same
 //    (kind, targetKind, targetId) already exists, it is updated in place:
-//    title, description, and scenarioIds are refreshed; id, status,
-//    createdAt, and replies are preserved.
+//    title, description, and scenarioIds are refreshed; id, severity,
+//    createdAt, and replies are preserved. The status and decision are also
+//    preserved unless the rule's evidence changed, which reopens the finding.
 //  - Typed issues clear only after complete evaluation of their target, or
 //    when their target no longer exists. Unavailable rules/policies retain
 //    the entire original finding, including all scenario evidence.
@@ -646,12 +656,17 @@ export class IssueManager {
       }
       handledKeys.add(key);
       const { notEvaluatedReason: previousLimitation, resolutionLink: previousGuidance, ...evaluatedIssue } = issue;
+      // Fewer scenarios is progress, not new evidence. An empty list means every scenario.
+      const widened = exp.scenarioIds.length === 0 ? issue.scenarioIds.length > 0
+        : issue.scenarioIds.length > 0 && exp.scenarioIds.some(id => !issue.scenarioIds.includes(id));
+      const changed = exp.description !== issue.description || widened;
       // Refresh title/description/scenarioIds/resolutionLink; preserve
       // everything else (status, replies, createdAt, id) so user state isn't
       // lost. resolutionLink is rule-driven, so we always overwrite it
       // (including clearing it when the rule no longer wants one).
       next.push({
-        ...evaluatedIssue,
+        ...(changed && (evaluatedIssue.decision || evaluatedIssue.status === "Resolved")
+          ? reopenForEvidence(evaluatedIssue) : evaluatedIssue),
         title: exp.title,
         description: exp.description,
         scenarioIds: [...exp.scenarioIds],

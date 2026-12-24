@@ -34,9 +34,6 @@
 .ps-work-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ps-work-export-feedback { margin: 8px 0; overflow-wrap: anywhere; }
 .ps-work-export-feedback:focus { outline: 2px solid var(--ps-fluent-focus); outline-offset: -2px; }
-.ps-assistant-work-classification summary { cursor: pointer; font-weight: 600; }
-.ps-assistant-work-classification fieldset { display: grid; gap: 8px; min-width: 0; margin: 8px 0; padding: 8px; }
-.ps-assistant-work-classification input, .ps-assistant-work-classification select { width: 100%; min-width: 0; }
 
 * {
   box-sizing: border-box;
@@ -1180,9 +1177,9 @@ body.ps-resizing-h * {
 }
 .ps-findings-filters {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr);
   gap: 7px;
-  margin-bottom: 10px;
+  margin-bottom: 5px;
 }
 .ps-findings-filters label { display: grid; gap: 4px; min-width: 0; font-size: 11px; }
 .ps-findings-filters :is(input, select) { width: 100%; font-size: 12px; }
@@ -1210,7 +1207,7 @@ body.ps-resizing-h * {
 .ps-findings-matrix-foot { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; justify-content: space-between; padding: 4px 8px; font-size: 10px; }
 .ps-findings .ps-findings-hint { color: var(--ps-text-muted, #616161); font-size: 11px; margin-top: 7px; }
 .ps-findings-muted { color: var(--ps-text-muted, #616161); font-size: 12px; }
-.ps-findings-list-heading { margin-top: 12px; }
+.ps-findings-list-heading { margin: 12px 0 4px; }
 .ps-findings-list-heading > span { font-size: 11px; color: var(--ps-text-muted, #616161); }
 .ps-findings-filter-chip { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #ebf3fc; padding: 6px 8px; border-radius: 4px; margin-bottom: 10px; font-size: 12px; }
 .ps-findings-filter-chip button { flex: none; color: var(--ps-fluent-brand); background: transparent; border: 0; }
@@ -1251,8 +1248,40 @@ body.ps-resizing-h * {
 .ps-finding-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 12px; }
 .ps-finding-actions > span { font-size: 11px; }
 .ps-findings .ps-finding-primary { color: var(--ps-fluent-brand); border-color: var(--ps-fluent-brand); background: #ebf3fc; }
+.ps-findings-views { display: flex; gap: 6px; margin-bottom: 8px; }
+.ps-findings .ps-findings-views button { flex: 1; min-height: 26px; padding-block: 2px; font-weight: 600; }
+.ps-findings-views button[aria-pressed="true"] { border-color: var(--ps-fluent-brand); background: #ebf3fc; color: var(--ps-fluent-brand); }
+.ps-findings .ps-finding-notice { margin-bottom: 10px; padding: 8px 10px; border-left: 3px solid #107c10; background: var(--ps-bg); font-size: 12px; }
+.ps-finding-section { margin-top: 14px; }
+.ps-finding-section:first-of-type { margin-top: 0; }
+.ps-finding-section h4 { margin: 0 0 6px; font-size: 12px; font-weight: 600; }
+.ps-finding-group-main { padding: 12px; }
+.ps-finding-group-main details, .ps-finding-review details { margin-top: 8px; font-size: 12px; }
+.ps-finding-members { list-style: none; display: grid; gap: 4px; margin: 6px 0 0; padding: 0; }
+.ps-finding-members li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ps-findings .ps-finding-note { margin: 0 12px 8px; padding: 6px 8px; border-left: 3px solid #bc4b09; background: var(--ps-bg); font-size: 12px; white-space: pre-line; }
+.ps-findings .ps-finding-note.ps-finding-decided { border-left-color: #107c10; }
+.ps-finding-review .ps-finding-note { margin-inline: 0; }
+.ps-finding-review { margin-block: 12px; padding: 10px 12px; border: 1px solid var(--ps-border); border-radius: 6px; }
+.ps-finding-review .ps-finding-actions { margin-block: 8px; }
+.ps-finding-scope { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.ps-findings .ps-finding-scope input { width: auto; min-height: 0; margin: 0; }
+.ps-finding-step { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.ps-finding-rate { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; }
+.ps-findings .ps-finding-rate select { min-height: 26px; font-size: 11px; }
+.ps-finding-decision { display: grid; gap: 8px; min-width: 0; margin: 0 12px 12px; padding: 10px; border: 1px solid var(--ps-fluent-brand); border-radius: 6px; font-size: 12px; }
+.ps-finding-review .ps-finding-decision { margin-inline: 0; }
+.ps-finding-decision legend { padding: 0 4px; font-weight: 600; }
+.ps-finding-decision > label { display: grid; gap: 4px; }
+.ps-finding-decision textarea { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--ps-control-bg, transparent); border: 1px solid var(--ps-border); border-radius: 4px; padding: 6px; resize: vertical; }
+.ps-finding-decision-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ps-finding-badges span:is(.is-critical, .is-high) { border-color: #b10e1c; color: #b10e1c; font-weight: 600; }
+.ps-theme-dark .ps-finding-badges span:is(.is-critical, .is-high) { border-color: #f1707b; color: #f1707b; }
+.ps-finding-editor { margin-top: 12px; }
+.ps-work-source { margin: 0 0 8px; font-size: 12px; overflow-wrap: anywhere; }
+.ps-work-source button { padding: 0; border: 0; background: none; color: var(--ps-fluent-brand); font: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
 .ps-theme-dark .ps-findings { --ps-text-muted: #b6b6b6; }
-.ps-theme-dark .ps-findings :is(.ps-findings-filter-chip, .ps-finding-next, .ps-finding-primary, td button[aria-pressed="true"]) { background: #183c58; }
+.ps-theme-dark .ps-findings :is(.ps-findings-filter-chip, .ps-finding-next, .ps-finding-primary, .ps-findings-views button[aria-pressed="true"], td button[aria-pressed="true"]) { background: #183c58; }
 @container findings (max-width: 400px) {
   .ps-findings-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ps-finding-card-heading { flex-wrap: wrap; }
@@ -3365,21 +3394,6 @@ body.ps-resizing-h * {
   background: #f8fafc;
   opacity: 0.85;
 }
-/* Currently-focused issue in the All Issues pane. Uses an inset box-shadow
-   so the visual "thicker border" doesn't shift the row's layout. */
-.ps-allissues-row.ps-allissues-selected {
-  border-color: #2563eb;
-  background: #eff6ff;
-  box-shadow: 0 0 0 1px #2563eb inset, 0 1px 6px rgba(37, 99, 235, 0.18);
-}
-.ps-allissues-row.ps-allissues-selected.ps-allcomments-resolved {
-  background: #dbeafe;
-  opacity: 1;
-}
-.ps-allissues-row.ps-allissues-selected:hover {
-  border-color: #1d4ed8;
-  box-shadow: 0 0 0 1px #1d4ed8 inset, 0 1px 6px rgba(37, 99, 235, 0.22);
-}
 .ps-allcomments-row-head {
   display: flex;
   align-items: center;
@@ -3398,16 +3412,6 @@ body.ps-resizing-h * {
 .ps-allcomments-target strong {
   color: #475569;
   font-weight: 600;
-}
-.ps-allissues-edgenum {
-  display: inline-block;
-  background: var(--ps-accent);
-  color: white;
-  border-radius: 10px;
-  padding: 0 6px;
-  font-size: 11px;
-  font-weight: 600;
-  margin-right: 4px;
 }
 .ps-allcomments-scenario {
   flex: 1;
@@ -3614,8 +3618,8 @@ body.ps-resizing-h * {
   cursor: pointer;
 }
 
-/* ---------- Inline issues section in node/edge details ---------- */
-.ps-target-issues {
+/* ---------- Inline findings section in node/edge details ---------- */
+.ps-target-findings {
   /* Override the data-section padding so the rows hug the fieldset edge */
   padding: 6px 8px 10px;
 }
@@ -3628,17 +3632,11 @@ body.ps-resizing-h * {
   min-width: 0;
   margin: 8px 0;
 }
-.ps-target-issues-list {
+.ps-target-findings-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin-top: 4px;
-}
-.ps-target-issues .ps-allissues-rowhead:disabled {
-  cursor: default;
-}
-.ps-target-issues .ps-allissues-rowhead:disabled:hover {
-  background: transparent;
 }
 
 /* ---------- Compare-to-previous (diff) panel ---------- */
@@ -4411,7 +4409,6 @@ select {
 }
 
 .ps-command-count,
-.ps-allissues-edgenum,
 .ps-edge-num {
   background: var(--ps-accent);
   color: #11111b;
@@ -4923,7 +4920,6 @@ select {
   color: #b4d0fb !important;
 }
 
-.ps-allissues-row.ps-allissues-selected,
 .ps-diff-row.ps-diff-row-selected {
   border-color: var(--ps-accent);
   background: var(--ps-selection);
@@ -5655,14 +5651,16 @@ select {
   margin-right: 2px;
 }
 
-#ps-inspector-panel-assistant {
+.ps-assistant-host, .ps-chat-pane {
   height: 100%;
   min-height: 0;
 }
-#ps-inspector-panel-assistant:not([hidden]) {
+.ps-assistant-host:not([hidden]), .ps-chat-pane:not([hidden]) {
   display: flex;
   flex-direction: column;
 }
+.ps-chat-pane { flex: 1; gap: 12px; }
+.ps-assistant-host[hidden], .ps-assistant [role="tabpanel"][hidden] { display: none; }
 
 .ps-assistant {
   height: 100%;
@@ -5701,11 +5699,11 @@ select {
   font-weight: 600;
 }
 
-.ps-assistant-mode button[aria-selected="true"] {
+.ps-assistant-mode button[aria-pressed="true"] {
   color: #0f548c;
 }
 
-.ps-assistant-mode button[aria-selected="true"]::after {
+.ps-assistant-mode button[aria-pressed="true"]::after {
   content: "";
   position: absolute;
   right: 18px;
@@ -6003,52 +6001,14 @@ select {
   overflow-wrap: anywhere;
 }
 .ps-assistant-analysis-summary summary { cursor: pointer; font-weight: 600; }
+.ps-review-outputs { display: grid; gap: 8px; margin-block: 16px; }
 .ps-assistant-analysis-summary > :is(section, details, p) {
   margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--ps-border);
 }
-.ps-snapshot-scope { display: block; font-weight: 400; color: var(--ps-text-muted, #616161); }
 .ps-snapshot-warning { display: block; margin-top: 6px; }
-.ps-snapshot-counts, .ps-snapshot-heading {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  align-items: center;
-}
-.ps-snapshot-counts { margin-top: 6px; }
-.ps-snapshot-heading { justify-content: space-between; }
-.ps-snapshot-lead, .ps-snapshot-actions li {
-  display: block;
-  margin-top: 8px;
-  padding-left: 9px;
-  border-left: 3px solid var(--ps-border);
-}
-.ps-assistant-analysis-summary .is-critical { border-color: var(--ps-danger); }
-.ps-assistant-analysis-summary .is-high { border-color: #d97706; }
-.ps-snapshot-lead small, .ps-snapshot-actions strong {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: .04em;
-}
-.ps-snapshot-lead strong { display: block; font-size: 14px; }
 .ps-assistant-analysis-summary ul { padding-left: 18px; margin: 6px 0 0; }
-.ps-assistant-analysis-summary .ps-snapshot-actions { padding: 0; list-style: none; }
-.ps-assistant-analysis-summary button {
-  display: block;
-  padding: 3px 0;
-  border: 0;
-  background: transparent;
-  color: var(--ps-accent);
-  font: inherit;
-  font-weight: 600;
-  text-align: left;
-  cursor: pointer;
-}
-.ps-assistant-analysis-summary button:hover { text-decoration: underline; }
-.ps-snapshot-toggle { margin-top: 6px; }
-.ps-snapshot-toggle::before { content: "▸ "; }
-.ps-snapshot-toggle[aria-expanded="true"]::before { content: "▾ "; }
 .ps-assistant-surface-slot {
   height: 100%;
   min-height: 0;
@@ -6190,14 +6150,14 @@ select {
     overflow: visible;
     container-type: inline-size;
   }
-  #ps-inspector-panel-assistant:has(.ps-assistant-design:not([hidden])),
+  .ps-assistant-host:has(.ps-assistant-design:not([hidden])),
   .ps-assistant:has(.ps-assistant-design:not([hidden])) { height: auto; }
   .ps-assistant-design:not([hidden]) { overflow: visible; }
 }
 
 /* When headers and a composer would crowd out results, use one outer scroller. */
 @container ps-assistant-panel (max-height: 440px) {
-  #ps-inspector-panel-assistant {
+  .ps-assistant-host {
     overflow-y: auto;
   }
   .ps-assistant {
@@ -6210,6 +6170,7 @@ select {
     flex: none;
     overflow: visible;
   }
+  .ps-chat-pane { flex: none; height: auto; }
   .ps-assistant-composer {
     margin: 0;
     padding-inline: 0;
@@ -6467,11 +6428,11 @@ select {
   color: var(--ps-text-muted);
 }
 
-.ps-theme-dark .ps-assistant-mode button[aria-selected="true"] {
+.ps-theme-dark .ps-assistant-mode button[aria-pressed="true"] {
   color: var(--ps-accent);
 }
 
-.ps-theme-dark .ps-assistant-mode button[aria-selected="true"]::after {
+.ps-theme-dark .ps-assistant-mode button[aria-pressed="true"]::after {
   background: var(--ps-accent);
 }
 

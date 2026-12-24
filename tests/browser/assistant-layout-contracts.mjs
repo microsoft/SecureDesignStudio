@@ -73,7 +73,7 @@ export async function exerciseAnalysisLayout({ page, observations }, { width, he
   assert.equal((await bounds(panel)).scrollTop, 0, "The outer inspector does not scroll");
 
   await scroller.evaluate(element => { element.scrollTop = 0; });
-  const actions = scroller.locator(".ps-finding-card button");
+  const actions = scroller.locator(".ps-finding-card :is(button, select)");
   await actions.first().focus();
   for (let index = 1; index < await actions.count(); index += 1) {
     await page.keyboard.press("Tab");
@@ -104,8 +104,8 @@ export async function exerciseAnalysisLayout({ page, observations }, { width, he
 
 async function exerciseChatLayout({ page, observations }) {
   await page.getByRole("tab", { name: "AI Assistant", exact: true }).click();
-  const modes = page.getByRole("tablist", { name: "Design Assistant modes" });
-  await modes.getByRole("tab", { name: "Chat", exact: true }).click();
+  const modes = page.getByRole("group", { name: "AI tasks" });
+  await modes.getByRole("button", { name: "Chat", exact: true }).click();
   const conversation = page.locator(".ps-assistant-conversation");
   const composer = page.locator(".ps-assistant-composer");
   const { panel, compact, scroller } = await assistantLayout(page, conversation);
@@ -129,7 +129,7 @@ async function exerciseChatLayout({ page, observations }) {
   } else {
     assert.deepEqual(await bounds(composer), composerBefore, "Roomy Chat keeps its composer fixed");
   }
-  assert.equal(await page.locator(".ps-assistant-analysis").count(), 0,
+  assert.equal(await page.locator(".ps-assistant-analysis:visible").count(), 0,
     "Chat does not retain a competing analysis scroller");
 }
 
