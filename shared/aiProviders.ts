@@ -7,6 +7,16 @@ export const COPILOT_STRUCTURED_OUTPUT_HINT = "The model route could not return 
 // Copilot models verified to complete the design build, in order of preference.
 export const COPILOT_DESIGN_MODEL_IDS = ["gpt-6.2-sol", "gpt-6.2-astra"] as const;
 
+// The local bridge's limit for one request, including readiness checks. Keep in
+// sync with REQUEST_TIMEOUT_MS in api/design-assistant/localProviders.ts.
+export const LOCAL_AI_REQUEST_TIMEOUT_MS = 240_000;
+
+// Local providers get enough browser time for the bridge to report its own
+// timeout. A design may need two sequential requests: planning, then design.
+export function aiRequestTimeout(provider: AiProviderId | null | undefined, hostedMs: number, requests = 1): number {
+  return provider && provider !== "azure" ? requests * (LOCAL_AI_REQUEST_TIMEOUT_MS + 10_000) : hostedMs;
+}
+
 export interface AiAnalysisModel {
   id: string;
   name: string;

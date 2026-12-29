@@ -8,7 +8,8 @@ import type { AiAnalysisModel, AiProviderId, AiProviderStatus } from "../../shar
 const MAX_OUTPUT_BYTES = 1_000_000;
 const READINESS_TIMEOUT_MS = 1_500;
 const REGISTRY_TIMEOUT_MS = 5_000;
-const REQUEST_TIMEOUT_MS = 80_000;
+// Keep in sync with LOCAL_AI_REQUEST_TIMEOUT_MS in shared/aiProviders.ts. Large scenarios exceed 80 seconds.
+const REQUEST_TIMEOUT_MS = 240_000;
 const COPILOT_START_TIMEOUT_MS = 8_000;
 const COPILOT_MODELS_TIMEOUT_MS = 4_000;
 const COPILOT_STOP_TIMEOUT_MS = 3_000;
@@ -20,6 +21,9 @@ export class LocalProviderError extends Error {
   readonly status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
+
+// The browser is gone, so this status only reaches diagnostics.
+const cancelledError = () => new LocalProviderError(499, "The local AI request was cancelled. No changes were applied.");
 
 const CODEX_ALLOWED_ITEMS = new Set(["agent_message", "reasoning", "todo_list"]);
 const CODEX_TOOL_ITEMS = new Set(["command_execution", "file_change", "mcp_tool_call", "collab_tool_call", "web_search"]);
@@ -201,7 +205,10 @@ function copilotFailureHint(error: unknown): string {
 
 async function copilotStage<T>(
   stage: string, operation: () => Promise<T>, timeoutMs: number, diagnostic?: ProviderDiagnostic,
+  signal?: AbortSignal,
 ): Promise<T> {
+  if (signal?.aborted) throw cancelledError();
+  let cancel: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutMessage = `GitHub Copilot ${stage} timed out.`;
   diagnostic?.("githubcopilot", `${stage} started`);
@@ -210,6 +217,8 @@ async function copilotStage<T>(
       operation(),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => reject(new LocalProviderError(504, timeoutMessage)), timeoutMs);
+        cancel = () => reject(cancelledError());
+        signal?.addEventListener("abort", cancel, { once: true });
       }),
     ]);
   } catch (error) {
@@ -221,6 +230,7 @@ async function copilotStage<T>(
     throw failure;
   } finally {
     if (timer) clearTimeout(timer);
+    if (cancel) signal?.removeEventListener("abort", cancel);
   }
 }
 
@@ -345,17 +355,18 @@ export async function resolveLocalExecutable(
 export function runProcess(
   command: string, args: readonly string[], cwd: string, input: string,
   timeoutMs: number, env = childEnvironment(command), includeStderr = false, acceptedExitCodes = [0],
-  diagnostic?: ProviderDiagnostic,
+  diagnostic?: ProviderDiagnostic, signal?: AbortSignal,
 ): Promise<string> {
+  if (signal?.aborted) return Promise.reject(cancelledError());
   return new Promise((resolveOutput, reject) => {
     const child = spawn(command, [...args], {
       cwd, env, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
     let output = "", bytes = 0, stderrCategory = "unspecified CLI error", failure: LocalProviderError | undefined;
-    const stop = (message: string) => {
+    const stop = (reason: string | LocalProviderError) => {
       if (failure) return;
-      failure = new LocalProviderError(502, message);
+      failure = typeof reason === "string" ? new LocalProviderError(502, reason) : reason;
       // No tools/descendants are permitted. On POSIX, also kill our own process
       // group; never kill unrelated processes by executable name.
       if (process.platform !== "win32" && child.pid) {
@@ -363,6 +374,12 @@ export function runProcess(
       } else child.kill("SIGKILL");
     };
     const timer = setTimeout(() => stop("The local AI request timed out. No changes were applied."), timeoutMs);
+    const cancel = () => stop(cancelledError());
+    signal?.addEventListener("abort", cancel, { once: true });
+    const settle = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    };
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       bytes += Buffer.byteLength(chunk);
@@ -378,11 +395,11 @@ export function runProcess(
     });
     child.stdin.on("error", () => stop("The local AI process could not receive the request."));
     child.on("error", () => {
-      clearTimeout(timer);
+      settle();
       reject(new LocalProviderError(503, "The local AI executable could not start."));
     });
     child.on("close", code => {
-      clearTimeout(timer);
+      settle();
       diagnostic?.("process", `exit=${code ?? "terminated"}; output bytes=${bytes}; stderr category=${stderrCategory}`);
       if (failure) reject(failure);
       else if (code === null || !acceptedExitCodes.includes(code)) reject(new LocalProviderError(502,
@@ -589,7 +606,9 @@ export function openAiCompatibleConfiguration(): { url: string; model: string; k
   return { url: base.toString(), model, key };
 }
 
-async function runOpenAiCompatible(system: string, prompt: string, schema: unknown, requestLimit = 500_000): Promise<string> {
+async function runOpenAiCompatible(system: string, prompt: string, schema: unknown, requestLimit = 500_000,
+  signal?: AbortSignal,
+): Promise<string> {
   const { url, model, key } = openAiCompatibleConfiguration();
   const body = JSON.stringify({
     model, instructions: system, input: prompt, store: false, stream: false,
@@ -601,7 +620,8 @@ async function runOpenAiCompatible(system: string, prompt: string, schema: unkno
   }
   try {
     const response = await fetch(url, {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      method: "POST", redirect: "error",
+      signal: AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), ...(signal ? [signal] : [])]),
       headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       body,
     });
@@ -650,6 +670,7 @@ async function runOpenAiCompatible(system: string, prompt: string, schema: unkno
     return texts.join("");
   } catch (error) {
     if (error instanceof LocalProviderError) throw error;
+    if (signal?.aborted) throw cancelledError();
     throw new LocalProviderError(502, "The configured Responses API request failed or returned invalid JSON. Check endpoint availability and compatibility. No fallback was attempted; raw errors were not exposed.");
   }
 }
@@ -727,6 +748,7 @@ async function githubCopilotModels(client: GitHubCopilotClient, diagnostic?: Pro
 
 async function runGitHubCopilot(
   system: string, prompt: string, schema: unknown, cwd: string, timeoutMs: number, diagnostic?: ProviderDiagnostic, modelId?: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   if (!isRecord(schema)) {
     throw new LocalProviderError(400, "GitHub Copilot requires a JSON object response schema.");
@@ -745,12 +767,12 @@ async function runGitHubCopilot(
       workingDirectory: cwd, systemMessage: { mode: "replace", content: systemPrompt },
       onPermissionRequest: () => ({ kind: "denied-no-approval-rule-and-could-not-request-from-user" }),
       hooks: { onPreToolUse: () => ({ permissionDecision: "deny" }) },
-    }), Math.max(1, deadline - Date.now()), diagnostic);
+    }), Math.max(1, deadline - Date.now()), diagnostic, signal);
     let toolAttempted = false;
     session.on("tool.execution_start", () => { toolAttempted = true; });
     const remainingTimeout = Math.max(1, deadline - Date.now());
     const response = await copilotStage("structured request",
-      () => session.sendAndWait({ prompt, responseSchema: schema }, remainingTimeout), remainingTimeout, diagnostic);
+      () => session.sendAndWait({ prompt, responseSchema: schema }, remainingTimeout), remainingTimeout, diagnostic, signal);
     if (toolAttempted) {
       throw new LocalProviderError(502, "GitHub Copilot attempted a tool action. The response was discarded; no fallback was attempted.");
     }
@@ -823,15 +845,17 @@ export async function localProviderStatus(
 export async function runLocalProvider(
   provider: Exclude<AiProviderId, "azure">, system: string, prompt: string, schema: unknown,
   diagnostic?: ProviderDiagnostic, modelId?: string, compatibleRequestLimit?: number,
+  signal?: AbortSignal,
 ): Promise<string> {
+  if (signal?.aborted) throw cancelledError();
   if (active) throw new LocalProviderError(429, "A local AI request is already running. Try again after it finishes.");
   active = true;
   const deadline = Date.now() + REQUEST_TIMEOUT_MS;
   try {
-    if (provider === "openai-compatible") return await runOpenAiCompatible(system, prompt, schema, compatibleRequestLimit);
+    if (provider === "openai-compatible") return await runOpenAiCompatible(system, prompt, schema, compatibleRequestLimit, signal);
     if (provider === "githubcopilot") {
       return await withWorkspace(cwd => runGitHubCopilot(system, prompt, schema, cwd,
-        Math.max(1, deadline - Date.now()), diagnostic, modelId));
+        Math.max(1, deadline - Date.now()), diagnostic, modelId, signal));
     }
     return await withWorkspace(async cwd => {
       diagnostic?.("request", `provider=${provider}; starting isolated readiness`);
@@ -854,7 +878,7 @@ export async function runLocalProvider(
         }
         diagnostic?.("inference", "Claude structured request started");
         const text = await runProcess(command, args, cwd, prompt,
-          Math.max(1, deadline - Date.now()), childEnvironment(command), false, [0], diagnostic);
+          Math.max(1, deadline - Date.now()), childEnvironment(command), false, [0], diagnostic, signal);
         const response = JSON.parse(text);
         if (response.is_error || response.subtype !== "success" ||
             !response.structured_output || typeof response.structured_output !== "object") {
@@ -874,7 +898,7 @@ export async function runLocalProvider(
         "-c", `model_instructions_file=${JSON.stringify(instructions)}`,
         "--json", "--output-last-message", outputFile,
         "--output-schema", schemaFile, "-",
-      ], cwd, prompt, Math.max(1, deadline - Date.now()), childEnvironment(command), false, [0], diagnostic);
+      ], cwd, prompt, Math.max(1, deadline - Date.now()), childEnvironment(command), false, [0], diagnostic, signal);
       diagnostic?.("inference", `Codex process completed; event bytes=${Buffer.byteLength(events)}`);
       verifyCodexEvents(events, diagnostic);
       const output = await fs.readFile(outputFile, "utf8");

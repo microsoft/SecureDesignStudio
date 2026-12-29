@@ -559,7 +559,9 @@ const httpTrigger: AzureFunction = async function (
           : reviewResponseSchema(provider, request.mode === "analyze");
         // The provider wraps the serialized document context in another JSON string.
         const content = await runLocalProvider(provider, messages[0].content, messages[1].content, schema, diagnostic,
-          request.modelId, diagramDraft ? 2 * requestLimit : undefined);
+          request.modelId, diagramDraft ? 2 * requestLimit : undefined,
+          // Set by the local Vite bridge only; the Functions host does not expose disconnects.
+          (req as HttpRequest & { signal?: AbortSignal }).signal);
         if (contentDebug) context.log.error("AI interaction content", JSON.stringify({
           phase: "response", provider, content,
         }));

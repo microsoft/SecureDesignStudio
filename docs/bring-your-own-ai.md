@@ -197,7 +197,7 @@ Use a dedicated endpoint-scoped key and trusted DNS/network controls.
 
 The bridge requires direct same-origin loopback traffic on `localhost:5173`.
 Requests retain the shared context/guidance validation, 500,000-byte request
-limit, one active request, an 80-second timeout and a 1,000,000-byte response
+limit, one active request, a 240-second timeout and a 1,000,000-byte response
 limit. Responses requests specify no tools, no streaming and `store:false`;
 SDS never executes model actions or persists prompts server-side unless you
 separately enable explicit content-debug logging. The endpoint
@@ -410,9 +410,11 @@ SDS's [request disclosure](advanced-configuration.md#what-is-sent-and-what-is-sa
 No inference is made merely by launching or refreshing readiness.
 `-VerifyEndpoint` is an explicit Azure-only inference probe and can incur usage.
 Stopping or closing a browser request prevents its result from being applied.
-An already-running CLI may continue consuming allowance until completion or
-the bridge's 80-second inference timeout. Only one subscription CLI inference runs
-at a time.
+It also makes the local bridge stop its own CLI process, Copilot session or
+endpoint request, so the next request is not blocked. Work the provider has
+already done can still count against your allowance. A request that keeps running
+ends at the bridge's 240-second timeout. Only one local inference runs at a
+time.
 
 Nothing on this page is needed for ordinary modeling. Analysis, diagrams,
 scenarios, and saving all work with `Start-SecureDesignStudio.ps1`, which needs

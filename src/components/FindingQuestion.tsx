@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useAiProvider } from "../aiProvider";
+import { aiRequestTimeout } from "../../shared/aiProviders";
 import { askDesignAssistant } from "../designAssistant";
 import { normalizeReviewerFields } from "../findings";
 import type { FindingFields } from "../types";
@@ -28,7 +29,7 @@ export function FindingQuestion({ excerpt, onAdopt }: { excerpt: string; onAdopt
     if (!ready || pending.current || !text.trim() || text.length > 8000) return;
     const controller = new AbortController();
     pending.current = controller;
-    const timer = window.setTimeout(() => controller.abort(), 100_000);
+    const timer = window.setTimeout(() => controller.abort(), aiRequestTimeout(ai.provider, 100_000));
     let finish: (() => void) | undefined;
     setBusy(true); setSuggestion(undefined); setError("");
     try {

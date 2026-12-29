@@ -25,6 +25,7 @@ function mockResponse() {
     statusCode: 200,
     body: "",
     headersSent: false,
+    once() {},
     setHeader(name, value) { this.headers[name.toLowerCase()] = value; },
     end(value = "") { this.body += value; this.headersSent = true; },
   };
@@ -284,5 +285,38 @@ test("local AI content debugging writes a local log without echoing content", as
     if (previousContent === undefined) delete process.env.SDS_AI_DEBUG_CONTENT;
     else process.env.SDS_AI_DEBUG_CONTENT = previousContent;
     if (path) unlinkSync(path);
+  }
+});
+
+test("local AI Vite plugin signals the handler when the browser disconnects, not when it completes", async () => {
+  const signals = [];
+  let release;
+  const vite = mockServer(async (context, request) => {
+    signals.push(request.signal);
+    if (request.body.question === "wait") await new Promise(resolve => { release = resolve; });
+    context.res = { status: 200, body: { answer: "Synthetic" } };
+  });
+  localAiVitePlugin().configureServer(vite);
+  const http = createServer((request, response) => vite.middleware(request, response, () => assert.fail()));
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  try {
+    const send = (question, signal) => fetch(`http://127.0.0.1:${http.address().port}/api/design-assistant`, {
+      method: "POST", body: JSON.stringify({ question }), signal,
+    });
+    assert.deepEqual(await (await send("complete")).json(), { answer: "Synthetic" });
+    const controller = new AbortController();
+    const pending = send("wait", controller.signal);
+    while (signals.length < 2) await new Promise(resolve => setTimeout(resolve, 1));
+    assert.equal(signals[1].aborted, false);
+    const aborted = once(signals[1], "abort", { signal: AbortSignal.timeout(2_000) });
+    controller.abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    await aborted;
+    release();
+    assert.equal(signals[0].aborted, false);
+  } finally {
+    http.closeAllConnections();
+    http.close();
   }
 });
