@@ -119,9 +119,6 @@ export function InspectorSurface({ children, className = "", dockWidth }: {
       opened.opener = null;
       const child = opened.document;
       child.title = "SecureDesignStudio - Inspector";
-      const base = child.createElement("base");
-      base.href = new URL(".", document.baseURI).href;
-      child.head.appendChild(base);
       const shell = child.createElement("div");
       child.body.appendChild(shell);
       const sourceShell = document.querySelector<HTMLElement>(".ps-shell");
