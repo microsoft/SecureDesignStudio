@@ -358,6 +358,8 @@ export function registerFindingsContracts({ getHarness }) {
       await editor.getByRole("button", { name: "Save", exact: true }).click();
       await detail.getByRole("heading", { name: "Revised trace finding", exact: true }).waitFor();
       await detail.getByRole("button", { name: "Findings list", exact: true }).click();
+      // The list takes focus on the next frame. Clearing the search before then can lose the keystroke.
+      await until(() => panel.locator("[data-findings-results]").evaluate(heading => heading === heading.ownerDocument.activeElement), "returning to the list focuses the results");
       await panel.getByLabel("Search findings", { exact: true }).fill("");
       await findingCard(page, "dv_scope").getByRole("button", { name: "Details", exact: true }).click();
       await detail.getByRole("button", { name: "Explain and view source details", exact: true }).click();
