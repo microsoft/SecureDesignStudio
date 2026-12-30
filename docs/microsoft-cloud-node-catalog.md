@@ -106,7 +106,7 @@ catalog does not replace browser-profile library preferences. See the
 
 These definitions are document-local model data rather than source-code
 changes. They are included in `.tma` export/import, autosave, standalone HTML,
-undo/redo, Compare to previous, and collaboration. An override affects the
+undo/redo and Compare to previous. Room collaboration is retired. An override affects the
 current document only. It does not update the repository catalog or other
 models. A shipped catalog update still belongs in
 `src/data/microsoftCloudNodeTypes.json`; the editor is the low-friction path for

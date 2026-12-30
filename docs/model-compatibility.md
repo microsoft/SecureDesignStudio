@@ -73,10 +73,10 @@ rules and reconciles typed issues by their existing definitions;
 preservation of findings from unavailable rules is separate work. Opening a
 model still merges the installed node-type catalog into its node-type list.
 
-Use a current SecureDesignStudio build for every browser peer editing a diagram
+Use a current SecureDesignStudio build when editing or exchanging a diagram
 with authentication or communication profile references. Older readers can
 coerce or discard saved catalog definitions, communication profiles, and caller
 Application IDs; this build cannot prevent an older client from writing a lossy
 update. No new schema version or persistence namespace makes an older client
-safe. Keep an editable `.tma` backup before using older tools or live rooms;
-local test-peer checks are not a live-service guarantee.
+safe. Keep an editable `.tma` backup before using older tools. Room collaboration
+is retired; local test-peer checks cover compatibility helpers, not a live service.

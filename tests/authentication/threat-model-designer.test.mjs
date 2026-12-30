@@ -1276,7 +1276,7 @@ test("designer packaging: both Function entrypoints and the shared contract comp
     if (name === "collab-token") assert.equal(resolve(apiRoot, manifest.main), entry);
     const context = {};
     await load(entry).default(context, { method: "OPTIONS" });
-    assert.equal(context.res.status, 204);
+    assert.equal(context.res.status, name === "collab-token" ? 410 : 204);
   }
   const packagedContract = load(resolve(apiRoot, "dist", "shared", "designContract.js"));
   assert.equal(packagedContract.DESIGN_SYSTEM_PROMPT, contract.DESIGN_SYSTEM_PROMPT);

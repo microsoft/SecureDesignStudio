@@ -53,7 +53,7 @@ valid backup or explicitly creates a new document.
 
 ## Capture and precedence
 
-Native export, autosave (including history), and browser collaboration capture
+Native export and autosave (including history) capture
 available definitions referenced by the document. This includes all data items,
 edge tenant values, boundary subtypes, deviation kinds, and explicit
 document-local node policy classification/default-boundary references, even in
@@ -99,8 +99,10 @@ classifications retain neutral canvas styling.
 
 ## Round trips and collaboration
 
-Native JSON, autosave/history, embedded standalone HTML, and compatible browser
-peers preserve referenced definitions. Comparison has a **Saved catalog
+Native JSON, autosave/history and embedded standalone HTML preserve referenced
+definitions. Room collaboration is retired; the Yjs behavior below describes
+retained offline compatibility helpers, not an available sharing feature.
+Comparison has a **Saved catalog
 definitions** category and ignores collection ordering. Reports and supported
 Visio/TM7 display labels use the saved definitions; those formats remain lossy
 and do not become editable snapshot backups.

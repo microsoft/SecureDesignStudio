@@ -297,7 +297,7 @@ do not prove live model quality or deployed authentication correctness.
 
 Flows and node-policy rules retain stable IDs. The additive
 `PsDocument.authenticationDefinitions` array stores compatibility definitions
-inside `.tma`, autosave, exported standalone HTML and collaborative documents.
+inside `.tma`, autosave and exported standalone HTML.
 It is not a user-managed per-diagram library or a scope selector.
 
 Resolution is deterministic:
@@ -422,8 +422,8 @@ establish protocol behavior or target-node acceptance.
 |---|---|
 | `.tma`, autosave, embedded standalone HTML | Stable IDs and saved definitions, including any `aiDesignGuidance`, retained. Document/wrapper versions remain 1/2; `.tma` is unchanged. Embedded models accept only recovery matching their exact exported seed. |
 | Compare to previous | An authentication definition whose AI design guidance differs is reported as a changed definition; the change text names the guidance among the differing fields. |
-| Browser collaboration | Saved definitions synchronize through the existing authentication-definition Y maps, carrying the full nested guidance field, which is validated before the transaction; local library preferences do not synchronize. Test with isolated test peers; this is not live-service validation. |
-| Older readers / mixed-version rooms | Builds older than a referenced method's compatibility floor may discard its ID or definition. Builds that predate `aiDesignGuidance` may reject a definition containing it, or drop the card when re-saving. No guidance-specific minimum application version is defined, so the method-ID compatibility notice below is not assurance that a build supports guidance. Do not use them to edit these models or join their rooms. New-reader/old-file compatibility does not imply old-reader/new-file safety; older peers cannot be reliably detected or prevented. Keep an editable `.tma` backup. |
+| Retired collaboration / offline compatibility helpers | Legacy Y-map helpers retain saved definitions and nested guidance for offline compatibility tests. Live browser room access is retired; these helpers do not enable joining, reading or writing a room. |
+| Older readers | Builds older than a referenced method's compatibility floor may discard its ID or definition. Builds that predate `aiDesignGuidance` may reject a definition containing it, or drop the card when re-saving. No guidance-specific minimum application version is defined, so the method-ID compatibility notice below is not assurance that a build supports guidance. Do not use them to edit these models. New-reader/old-file compatibility does not imply old-reader/new-file safety. Keep an editable `.tma` backup. |
 | TM7 | Human-readable auth names and an `Auth IDs` label line preserve identifiers emitted by this build. Legacy shipped labels are accepted. Definitions/behavior/guidance are not a native TM7 concept and are not restored; custom IDs reopen unresolved and need explicit resolution. |
 | Scenario/DFD JSON, PMEXP, endpoint imports | These formats do not supply this Authentication Library schema. Do not infer authentication semantics from unrelated text. |
 | VSDX / PNG / review HTML | Review/visual exports, not lossless editable library backups. Review HTML uses resolved display labels; retain `.tma` and catalog JSON for editing. |
@@ -463,7 +463,7 @@ Compatibility information is not an authentication failure, a security
 assessment, or evidence that every definition is resolved. It also does not
 establish support for AI design guidance: the version check covers
 authentication method IDs only, and older readers may reject the optional
-field. Use a compatible build when editing or collaborating, and save an
+field. Use a compatible build when editing or exchanging files, and save an
 editable backup as `.tma`.
 
 ## Validation

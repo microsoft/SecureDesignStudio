@@ -374,6 +374,10 @@ process environment and run
 `SDS_SERVICE_TEST_MODE` set to its mode. Do not run alongside other browser
 suites. These tests serve built assets by interception; they start no server
 or API and never contact configured services.
+Every row asserts collaboration retirement even with legacy token settings:
+room fragments are inert on startup and autosave reload, offline edits preserve
+the other scenarios/data, and no token requests, WebSockets or room caches occur.
+Configured Assistant behavior remains independently exercised.
 
 | Mode | `VITE_COLLAB_TOKEN_ENDPOINT` | `VITE_COLLAB_APP_URL` | `VITE_DESIGN_ASSISTANT_ENDPOINT` |
 |---|---|---|---|
@@ -389,7 +393,7 @@ For file-selection cases, unset all three endpoint overrides:
 | `profile` | `examples\service-configuration\example.json` (test configured services) |
 | `missing` | A nonexistent local JSON filename |
 | `conflict` | The example file, plus an explicit empty `VITE_COLLAB_TOKEN_ENDPOINT` override |
-| `selected` | A reviewed file with collaboration configured, hosted Assistant configured, standalone Assistant empty; disclosure only, no requests |
+| `selected` | A reviewed file with legacy collaboration settings, hosted Assistant configured, standalone Assistant empty; no service requests |
 
 The `defaults` row must also unset `SDS_SERVICE_CONFIG`; it now proves both
 services are disabled in both formats, including inert room fragments.
@@ -401,8 +405,8 @@ Use a process launcher that preserves explicitly empty environment entries
 (for example Node `spawn` with an `env` object); older PowerShell versions
 remove empty variables instead. Each row requires a fresh full build of both
 formats. Restore the intended artifact configuration afterward.
-The configured row verifies test Assistant POST/context and token-request
-failure reporting without a key in the token URL. It does not certify a live
+The configured row verifies test Assistant POST/context and the absence of
+room-token requests. It does not certify shutdown of an existing
 Web PubSub connection or a deployment. Verify `service-build.json` against the
 selected configuration and output files after each build. Include a plain build
 with Custom Libraries selected to prove library selection cannot enable services.

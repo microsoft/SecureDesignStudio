@@ -240,9 +240,9 @@ evidence. Review that content separately before sharing it.
 
 Saved field descriptions do not install rules. Without a package, its previous
 findings remain **Not re-evaluated**; restoring an evaluable rule refreshes or
-clears its findings while retaining review status/discussion. Use matching
-current readers for collaboration: older applications are not guaranteed to
-preserve this optional metadata. TM7/VSDX and other external formats do not
+clears its findings while retaining review status/discussion. Room collaboration
+is retired. Older applications are not guaranteed to preserve this optional
+metadata when exchanging files. TM7/VSDX and other external formats do not
 promise to preserve generic custom metadata.
 
 Saved taxonomy definitions are not installed choices. Boundary subtypes,
@@ -283,8 +283,8 @@ Unknown fields, `null`, invalid dates/revisions/URLs and oversized content rejec
 the new metadata before document or catalog mutation. Missing legacy metadata
 remains absent; ordinary descriptions are never migrated. Malformed
 autosave/embedded/history guidance pauses recovery without overwriting stored
-data. Current peers synchronize the guidance object atomically inside the
-existing node definition.
+data. Retained offline compatibility helpers synchronize the guidance object
+atomically inside the existing node definition; they do not enable room access.
 
 The catalog editor and expandable node Properties editor save diagram-local
 type definitions. Guidance-only edits preserve all other definition fields,
@@ -340,8 +340,8 @@ dependency-creation commands. Accepted issue/work-item descriptions retain
 relevant request-time type/revision/source references marked **unverified
 reference context**, not model-invented citations or claims that the AI used
 every supplied source. No assessment/checklist model or analyzer policy is
-introduced. Native `.tma`, autosave, catalog JSON, standalone HTML and compatible
-current peers preserve the optional field; older writers and lossy external
+introduced. Native `.tma`, autosave, catalog JSON and standalone HTML
+preserve the optional field; older writers and lossy external
 formats may not. Preserve a native backup before using those readers.
 
 ## Validation
