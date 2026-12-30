@@ -14,7 +14,6 @@ const mocked = mode === "configured" || mode === "profile";
 const configurationError = ["invalid", "missing", "conflict"].includes(mode);
 const tokenEndpoint = "https://services.example.invalid/api/collab-token";
 const assistantEndpoint = "https://services.example.invalid/api/design-assistant";
-const shareAppUrl = "https://diagram.example.invalid/app/";
 const syntheticKey = Buffer.alloc(32, 3).toString("base64url");
 const hash = `#room=synthetic-service-room&key=${syntheticKey}`;
 
@@ -73,8 +72,10 @@ for (const delivery of ["hosted", "standalone"]) {
       const about = page.getByRole("dialog", { name: "About SecureDesignStudio", exact: true });
       const text = await about.innerText();
       assert.match(text, /Collaboration has been retired/);
-      assert.equal(text.includes(tokenEndpoint), false);
-      assert.equal(text.includes(shareAppUrl), false);
+      const serviceUrls = (text.match(/https?:\/\/[^\s<>"']+/g) ?? [])
+        .filter(value => new URL(value).hostname.endsWith(".example.invalid"));
+      assert.deepEqual(serviceUrls, mocked ? [assistantEndpoint] : [],
+        "About shows no token or share address, and only a configured Assistant");
       assert.equal(new URL(page.url()).hash, hash, "Retired collaboration leaves the fragment untouched");
       if (!assistantConfigured) {
         if (configurationError) {
@@ -90,7 +91,6 @@ for (const delivery of ["hosted", "standalone"]) {
         assert.equal(text.includes("SYNTHETIC_REJECTED_MARKER"), false);
       } else {
         if (mocked) {
-          assert.ok(text.includes(assistantEndpoint));
           if (mode === "profile") assert.match(text, /Example services \(example\)/);
         } else {
           assert.match(text, delivery === "standalone" ? /no endpoint is configured/ : /Design Assistant is configured/);
