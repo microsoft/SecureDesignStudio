@@ -20,33 +20,14 @@ export interface ServiceConfigurationInput {
 }
 
 export const LOCAL_ASSISTANT_ENDPOINT = "http://localhost:5173/api/design-assistant";
-export const LOCAL_ONLY_COLLAB_MESSAGE = "Collaboration is disabled in local-only mode.";
+export const COLLABORATION_RETIRED_MESSAGE = "Collaboration has been retired. Room links are disabled.";
 
 function unavailable(message: string, state: "disabled" | "invalid" = "disabled"): ServiceAvailability {
   return { enabled: false, state, message, endpoint: "" };
 }
 
 export function resolveServiceConfiguration(input: ServiceConfigurationInput) {
-  let collaboration: ServiceAvailability;
-  let shareAppUrl = "";
-  if (input.localOnly) {
-    collaboration = unavailable(LOCAL_ONLY_COLLAB_MESSAGE);
-  } else if (input.configurationError) {
-    collaboration = unavailable(input.configurationError, "invalid");
-  } else if (!input.tokenEndpoint.trim()) {
-    collaboration = unavailable("Collaboration is disabled because no token endpoint is configured.");
-  } else {
-    const endpoint = serviceEndpoint(input.tokenEndpoint);
-    const appUrl = serviceEndpoint(input.publicAppUrl);
-    if (!endpoint) {
-      collaboration = unavailable("Collaboration token endpoint configuration is invalid. Use an absolute HTTP(S) URL without credentials, query parameters or a fragment.", "invalid");
-    } else if (input.singleFile && !appUrl) {
-      collaboration = unavailable("Standalone collaboration requires a valid hosted app URL without credentials, query parameters or a fragment.", "invalid");
-    } else {
-      collaboration = { enabled: true, state: "available", message: "Collaboration is configured; joining a room contacts the token service.", endpoint };
-      shareAppUrl = input.singleFile && appUrl ? appUrl : "";
-    }
-  }
+  const collaboration = unavailable(COLLABORATION_RETIRED_MESSAGE);
 
   let assistant: ServiceAvailability;
   if (input.localOnly && !input.localAi) {
@@ -69,6 +50,6 @@ export function resolveServiceConfiguration(input: ServiceConfigurationInput) {
     source: input.source ?? "Build settings",
     collaboration: Object.freeze(collaboration),
     assistant: Object.freeze(assistant),
-    shareAppUrl,
+    shareAppUrl: "",
   });
 }

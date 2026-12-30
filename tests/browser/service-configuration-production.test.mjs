@@ -9,7 +9,7 @@ import { autosaveKey, modelFixture } from "./fixture.mjs";
 const mode = process.env.SDS_SERVICE_TEST_MODE;
 assert.ok(["disabled", "invalid", "configured", "defaults", "missing", "conflict", "profile", "selected"].includes(mode),
   "Build the matching service configuration and select its documented SDS_SERVICE_TEST_MODE.");
-const enabled = ["configured", "profile", "selected"].includes(mode);
+const assistantConfigured = ["configured", "profile", "selected"].includes(mode);
 const mocked = mode === "configured" || mode === "profile";
 const configurationError = ["invalid", "missing", "conflict"].includes(mode);
 const tokenEndpoint = "https://services.example.invalid/api/collab-token";
@@ -34,13 +34,8 @@ for (const delivery of ["hosted", "standalone"]) {
       await context.route("**/*", async route => {
         const request = route.request(), url = new URL(request.url());
         if (/^(data:|blob:)$/.test(url.protocol)) return route.continue();
-        if (mocked && `${url.origin}${url.pathname}` === tokenEndpoint) {
-          assert.equal(request.method(), "GET");
-          assert.deepEqual([...url.searchParams.keys()], ["room"]);
-          assert.equal(url.searchParams.get("room"), "synthetic-service-room");
-          assert.equal(url.hash, "");
-          tokenRequests.push("synthetic token request");
-          return route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"Synthetic token outage"}' });
+        if (`${url.origin}${url.pathname}` === tokenEndpoint) {
+          tokenRequests.push("Unexpected retired token request");
         }
         if (mocked && url.href === assistantEndpoint && request.method() === "POST") {
           const body = request.postDataJSON();
@@ -65,7 +60,7 @@ for (const delivery of ["hosted", "standalone"]) {
       const page = await context.newPage();
       page.on("pageerror", error => faults.push(error.message));
       page.on("dialog", async dialog => { faults.push(`Unexpected ${dialog.type()}`); await dialog.dismiss(); });
-      await page.goto(pageUrl + (!enabled ? hash : ""));
+      await page.goto(pageUrl + hash);
       assert.equal(await page.locator(".ps-command-version").textContent(), `v${version}`);
       await page.locator("#ps-file-open-input").setInputFiles({
         name: "service-fixture.tma", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(modelFixture())),
@@ -77,30 +72,25 @@ for (const delivery of ["hosted", "standalone"]) {
       await page.getByRole("button", { name: "About", exact: true }).click();
       const about = page.getByRole("dialog", { name: "About SecureDesignStudio", exact: true });
       const text = await about.innerText();
-      if (!enabled) {
+      assert.match(text, /Collaboration has been retired/);
+      assert.equal(text.includes(tokenEndpoint), false);
+      assert.equal(text.includes(shareAppUrl), false);
+      assert.equal(new URL(page.url()).hash, hash, "Retired collaboration leaves the fragment untouched");
+      if (!assistantConfigured) {
         if (configurationError) {
           const diagnostic = mode === "missing" ? /missing or unreadable/
             : mode === "conflict" ? /cannot be combined/ : /invalid endpoint/;
           assert.match(text, diagnostic);
-          assert.ok(await about.getByRole("alert").count() >= 2);
+          assert.ok(await about.getByRole("alert").count() >= 1);
         } else {
-          assert.match(text, /no token endpoint/);
           assert.match(text, /no endpoint is configured/);
           if (mode === "defaults") assert.match(text, /No service configuration/);
         }
         assert.equal(await about.locator("code").count(), 0, "No rejected addresses disclosed");
         assert.equal(text.includes("SYNTHETIC_REJECTED_MARKER"), false);
-        assert.equal(new URL(page.url()).hash, hash, "Disabled startup leaves the fragment untouched");
       } else {
-        assert.match(text, /Collaboration is configured/);
         if (mocked) {
-          const displayedServiceAddresses = await about.locator(".ps-about-details code").allTextContents();
-          assert.deepEqual(displayedServiceAddresses, [
-            tokenEndpoint,
-            ...(delivery === "standalone" ? [shareAppUrl] : []),
-            assistantEndpoint,
-          ]);
-          if (delivery !== "standalone") assert.match(text, /current hosted page/);
+          assert.ok(text.includes(assistantEndpoint));
           if (mode === "profile") assert.match(text, /Example services \(example\)/);
         } else {
           assert.match(text, delivery === "standalone" ? /no endpoint is configured/ : /Design Assistant is configured/);
@@ -113,7 +103,7 @@ for (const delivery of ["hosted", "standalone"]) {
       await page.setViewportSize({ width: 1366, height: 900 });
       const caches = await page.evaluate(async () => (await indexedDB.databases()).map(db => db.name ?? ""));
       assert.equal(caches.some(name => /(?:privsec|secure-design-studio):collab:/.test(name)), false,
-        "No room persistence before enabled joining; disabled fragments are inert");
+        "Retired room fragments never create room persistence");
       await page.getByRole("tab", { name: "AI Assistant", exact: true }).click();
       const analyze = page.getByRole("button", { name: "Analyze model", exact: true });
       assert.equal(await analyze.isEnabled(), mocked || (mode === "selected" && delivery === "hosted"));
@@ -127,37 +117,40 @@ for (const delivery of ["hosted", "standalone"]) {
       }
       if (mocked) {
         await analyze.click();
-        await analyze.waitFor();
+        await page.getByRole("tabpanel", { name: /^Review Comment\b/ })
+          .getByText("Synthetic service reply.", { exact: true }).waitFor();
+        await page.getByRole("tab", { name: "AI Assistant", exact: true }).click();
         assert.equal(await analyze.isEnabled(), true);
         assert.equal(assistantRequests.length, 1);
         assert.equal(assistantRequests[0].mode, "analyze");
         assert.equal(assistantRequests[0].context.scenario.id, "s_primary");
         assert.equal(tokenRequests.length, 0);
-
-        await page.waitForFunction(key => JSON.parse(localStorage.getItem(key) || "null")?.doc.scenarios
-          .some(scenario => scenario.id === "s_primary"), autosaveKey);
-        await page.goto(pageUrl + hash);
-        await page.reload();
-        const status = page.locator('button[aria-controls="ps-command-menu-collaboration"]');
-        await status.getByText("Error", { exact: true }).waitFor();
-        await status.click();
-        await page.getByRole("alert").filter({ hasText: "Collaboration token request failed (503)." }).waitFor();
-        assert.ok(tokenRequests.length >= 1);
-        await page.getByRole("menuitem", { name: "Leave session", exact: true }).click();
-      } else if (!enabled) {
-        await page.locator('button[aria-controls="ps-command-menu-collaboration"]').click();
-        assert.equal(await page.getByRole("menuitem", { name: "Start collaboration", exact: true }).count(), 0);
-        await page.keyboard.press("Escape");
-        await context.setOffline(true);
-        await page.locator('.react-flow__node-process[data-id="n_client"] .ps-node-title').click();
-        await page.getByRole("textbox", { name: "Title", exact: true }).fill("Offline services-disabled edit");
-        await page.waitForFunction(key => JSON.parse(localStorage.getItem(key) || "null")?.doc.nodes
-          .some(node => node.id === "n_client" && node.title === "Offline services-disabled edit"), autosaveKey);
-        assert.equal(tokenRequests.length, 0);
-        assert.equal(assistantRequests.length, 0);
-        const after = await page.evaluate(async () => (await indexedDB.databases()).map(db => db.name ?? ""));
-        assert.equal(after.some(name => /(?:privsec|secure-design-studio):collab:/.test(name)), false);
       }
+      await page.waitForFunction(key => JSON.parse(localStorage.getItem(key) || "null")?.doc.scenarios
+        .some(scenario => scenario.id === "s_primary"), autosaveKey);
+      const before = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).doc, autosaveKey);
+      await page.goto(pageUrl + hash);
+      await page.reload();
+      await page.locator('.react-flow__node-process[data-id="n_client"] .ps-node-title').waitFor();
+      const status = page.locator('button[aria-controls="ps-command-menu-collaboration"]');
+      await status.click();
+      assert.equal(await page.getByRole("menuitem", { name: "Start collaboration", exact: true }).count(), 0);
+      await page.getByRole("menu").getByText(/Collaboration has been retired/).waitFor();
+      await page.keyboard.press("Escape");
+      await context.setOffline(true);
+      await page.locator('.react-flow__node-process[data-id="n_client"] .ps-node-title').click();
+      await page.getByRole("textbox", { name: "Title", exact: true }).fill("Offline collaboration-retired edit");
+      await page.waitForFunction(key => JSON.parse(localStorage.getItem(key) || "null")?.doc.nodes
+        .some(node => node.id === "n_client" && node.title === "Offline collaboration-retired edit"), autosaveKey);
+      const after = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).doc, autosaveKey);
+      assert.deepEqual(after.scenarios, before.scenarios);
+      assert.deepEqual(after.data, before.data);
+      assert.deepEqual(after.nodes.filter(node => node.id !== "n_client"), before.nodes.filter(node => node.id !== "n_client"));
+      assert.equal(new URL(page.url()).hash, hash);
+      assert.equal(tokenRequests.length, 0);
+      assert.equal(assistantRequests.length, mocked ? 1 : 0);
+      const afterCaches = await page.evaluate(async () => (await indexedDB.databases()).map(db => db.name ?? ""));
+      assert.equal(afterCaches.some(name => /(?:privsec|secure-design-studio):collab:/.test(name)), false);
       assert.deepEqual(faults, []);
     } finally { if (context) await context.close(); await browser.close(); }
   });

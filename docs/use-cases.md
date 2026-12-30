@@ -2,7 +2,7 @@
 
 [Home](../README.md) → [Advanced reference](advanced-configuration.md) → Use cases → [Architecture](architecture.md)
 
-*Updated: 2026-11-09 - Reviewed workflows, persistence limits and optional services against the current implementation.*
+*Updated: 2026-12-30 - Marked live collaboration (UC-19) as retired.*
 
 This page describes who uses SecureDesignStudio (SDS) and what they use it
 for. It is meant for new users deciding whether SDS fits their review process,
@@ -22,7 +22,6 @@ and review decisions; it does not verify deployed systems.
 | **Design author** | An engineer or service owner describing a system | Describe services, flows, data and boundaries quickly, reuse what already exists, and get early feedback before a formal review. |
 | **Security or privacy reviewer** | The person assessing the design | See the same model as the author, find missing or inconsistent information, record findings and decisions, and compare revisions. |
 | **Report recipient** | A stakeholder who receives an output but may not run SDS | Read a diagram, report or work list in a familiar format. |
-| **Collaboration peer** | Another author or reviewer editing the same model live | Merge concurrent edits in a collaboration-enabled hosted or standalone build. Concurrent conflicting edits still need review. |
 | **Deployer or library maintainer** | A team that builds and hosts SDS for an organization | Add organization-specific catalogs, metadata and checks; choose which optional services exist. |
 
 | Secondary system | Role |
@@ -30,7 +29,6 @@ and review decisions; it does not verify deployed systems.
 | Browser storage | Autosave recovery and per-profile libraries. |
 | Microsoft Threat Modeling Tool, Visio, Excel | Sources or destinations of interchange files. |
 | AI provider (Azure OpenAI, Claude CLI or Codex CLI) | Optional suggestions for design and review. |
-| Azure Web PubSub | Optional encrypted relay for live collaboration. |
 | Azure DevOps Boards | Optional destination for accepted work items. |
 
 ## 2. Use-case overview
@@ -40,7 +38,6 @@ flowchart LR
   author([Design author])
   reviewer([Reviewer])
   recipient([Report recipient])
-  peer([Collaboration peer])
   deployer([Deployer])
 
   subgraph Model
@@ -70,7 +67,6 @@ flowchart LR
   end
   subgraph Optional services
     UC18[UC-18 Design and review with AI]
-    UC19[UC-19 Collaborate live]
     UC20[UC-20 Model from documents or a diagram]
     UC21[UC-21 Developer security hand-off]
     UC22[UC-22 AI change-impact review]
@@ -78,7 +74,6 @@ flowchart LR
 
   author --> UC01 & UC02 & UC03 & UC04 & UC05 & UC06 & UC07 & UC08 & UC14 & UC16 & UC18 & UC20
   reviewer --> UC09 & UC10 & UC11 & UC12 & UC13 & UC15 & UC18 & UC21 & UC22
-  peer --> UC19
   deployer --> UC17
   UC15 --> recipient
 ```
@@ -103,7 +98,7 @@ flowchart LR
 | UC-16 | Customize authentication, classification and communication libraries | Author | **Model > Customize** commands |
 | UC-17 | Deploy SDS with organization Custom Libraries | Deployer | Build configuration (`SDS_LIBRARY_PATHS`) |
 | UC-18 | Design and review with AI (optional) | Author, reviewer | **File > Design with AI**, Design Assistant panel |
-| UC-19 | Collaborate live on one model (optional) | Peers | Collaboration commands in a configured hosted build |
+| UC-19 | Collaborate live on one model (retired) | None | Not available in any build |
 | UC-20 | Build a model from design documents or a diagram with AI (optional) | Author | **File > Design with AI** > **Start from documents** / **Start from a diagram** |
 | UC-21 | Hand off security requirements to developers with AI (optional) | Reviewer, developer | Design Assistant **Developer hand-off** |
 | UC-22 | Review the impact of design changes with AI (optional) | Reviewer | **Review > Changes** > **Review impact with AI** |
@@ -327,16 +322,15 @@ flowchart LR
 - **Outcome:** Drafts and suggestions that a person accepts or rejects.
 - **Does not establish:** AI output is not approval, evidence or a vulnerability scan. Review requests send scenario context to the selected provider; design requests also send the prompt, recent conversation and available catalog choices. Starting a simulation from existing findings does not send another request.
 
-### UC-19 Collaborate live on one model (optional)
+### UC-19 Collaborate live on one model (retired)
 
-- **Goal:** Edit the same model together in real time.
-- **Preconditions:** A hosted or standalone build with collaboration configured, including a hosted share destination for standalone recipients. Normal local mode does not offer it.
-- **Main flow:**
-  1. A peer starts a room and shares the link. The link carries the room ID and an encryption key in the URL fragment.
-  2. Other peers open the link and join. Edits merge automatically.
-- **Alternatives:** The connection drops; editing continues locally and resynchronizes on reconnect.
-- **Outcome:** One shared, end-to-end encrypted model.
-- **Does not establish:** Anyone with the link can read and edit, and edits are not attributed. Every peer should use the same current build, because older builds can drop newer metadata.
+Live room collaboration is retired in every build, and old room links do not
+connect or share a model. The ID is kept so existing references stay valid.
+
+To review a model together, exchange the `.tma` file through an approved channel
+(UC-14) and use **File > Compare to previous** to see what changed (UC-13).
+Coordinate who edits: SDS does not merge two edited copies. See
+[collaboration retirement](advanced-configuration.md#collaboration).
 
 ### UC-20 Build a model from design documents or a diagram with AI (optional)
 
@@ -393,7 +387,7 @@ flowchart LR
 | UC-16 | [`AuthenticationLibraryModal.tsx`](../src/components/AuthenticationLibraryModal.tsx), [`ClassificationLibraryModal.tsx`](../src/components/ClassificationLibraryModal.tsx), [`ProtocolLibraryModal.tsx`](../src/components/ProtocolLibraryModal.tsx) | Library cases in `test:browser` |
 | UC-17 | [`libraries/`](../src/libraries), [`scripts/custom-libraries.mjs`](../scripts/custom-libraries.mjs) | `libraries.test.mjs`, `test:libraries:browser` |
 | UC-18 | [`designAssistant.ts`](../src/designAssistant.ts), [`threatModelDesigner.ts`](../src/threatModelDesigner.ts), [`breachSimulation.tsx`](../src/breachSimulation.tsx), [`api/design-assistant`](../api/design-assistant) | `threat-model-designer.test.mjs`, `test:ai:local`, `test:assistant:production` |
-| UC-19 | [`collab/`](../src/collab), [`api/collab-token`](../api/collab-token) | Isolated Yjs test-peer cases in `test:browser` |
+| UC-19 (retired) | [`serviceConfiguration.ts`](../src/serviceConfiguration.ts), [`api/collab-token`](../api/collab-token) | `service-configuration.test.mjs`; isolated Yjs compatibility cases in `test:browser` |
 | UC-20, UC-21, UC-22 | [`workflowContract.ts`](../shared/workflowContract.ts), [`aiWorkflowContext.ts`](../src/aiWorkflowContext.ts), [`DesignWizard.tsx`](../src/components/DesignWizard.tsx), [`mermaidPreview.ts`](../src/mermaidPreview.ts), [`DesignAssistantPanel.tsx`](../src/components/DesignAssistantPanel.tsx), [`api/design-assistant`](../api/design-assistant) | `ai-workflows.test.mjs` |
 
 These are related source and test entry points, not proof that every step of

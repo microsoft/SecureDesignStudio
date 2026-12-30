@@ -63,8 +63,9 @@ connected flows; it does not execute an attack or verify a vulnerability.
 Complete the manual walkthrough first. For optional provider setup, use
 [Bring your own AI](docs/bring-your-own-ai.md).
 
-Normal `npm start` enables **neither AI nor collaboration**. Collaboration
-requires an explicitly configured deployed/standalone build. Custom Libraries
+Normal `npm start` enables **neither AI nor collaboration**. Legacy room
+collaboration is retired in all builds; old room links do not connect or
+share your model. Custom Libraries
 add modeling definitions, not service access. See
 [advanced configuration](docs/advanced-configuration.md).
 

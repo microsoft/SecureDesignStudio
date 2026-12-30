@@ -2036,7 +2036,7 @@ test("usability: service disclosure reflects credential-free local configuration
   await harness.run("usability: local service disclosure", async ({ page }) => {
     await page.getByRole("button", { name: "About", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "About SecureDesignStudio", exact: true });
-    await dialog.getByText("Collaboration is disabled in local-only mode.", { exact: true }).waitFor();
+    await dialog.getByText("Collaboration has been retired. Room links are disabled.", { exact: true }).waitFor();
     assert.match(await dialog.innerText(), /Design Assistant is disabled in credential-free local mode/);
     assert.equal(await dialog.locator("code").count(), 0);
     await page.setViewportSize({ width: 320, height: 640 });

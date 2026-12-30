@@ -171,8 +171,8 @@ lives with the classification data, not a parallel hard-coded canvas ID list.
 
 The profile key is `secure-design-studio:classification-library:v1`.
 Configuration is loaded at tab startup and updated by successful editor
-transactions; changes made elsewhere require a reload. New/Open and
-collaboration never replace the active library.
+transactions; changes made elsewhere require a reload. New/Open never replace
+the active library. Room collaboration is retired.
 File origins, browser profiles, and application origins have separate storage.
 
 Loading does not write the key. Missing configuration uses the shipped library.
@@ -211,7 +211,7 @@ The legacy constants in `types.ts` represent shipped defaults, not an active
 authoring list.
 
 Snapshot capture, autosave/history, native export, node-catalog export, report
-labels, comparison, the scoped Assistant context and collaboration use the active
+labels, comparison and the scoped Assistant context use the active
 definitions. Only referenced IDs/labels/descriptions and unverified library
 ID/revision are copied to [document snapshots](catalog-snapshots.md). Disabled
 flags, presentation, default selection, guidance URL and the complete profile

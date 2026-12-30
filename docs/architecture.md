@@ -2,7 +2,7 @@
 
 [Home](../README.md) → [Advanced reference](advanced-configuration.md) → [Use cases](use-cases.md) → Architecture
 
-*Updated: 2026-11-09 - Reviewed runtime modes, state ownership and recovery against the current implementation.*
+*Updated: 2026-12-30 - Live room collaboration is retired; removed it from the active design.*
 
 This page explains how SecureDesignStudio (SDS) is built. It is meant for
 contributors, maintainers, deployers and reviewers who need to understand the
@@ -25,7 +25,7 @@ The diagrams use Mermaid, which GitHub renders in place.
 |---|---|
 | **Local first** | Modeling, analysis, autosave and file operations run entirely in the browser. Normal local mode has no application backend and needs no cloud credentials. |
 | **Offline after first load** | Once dependencies are installed and the page has loaded, editing, Analyze, autosave and local files keep working without a network. |
-| **Opt-in services that fail closed** | Collaboration, the Design Assistant and Azure DevOps (ADO) submission are off unless a build or launcher explicitly configures them. Invalid configuration disables the service instead of falling back to a default. |
+| **Opt-in services that fail closed** | The Design Assistant and Azure DevOps (ADO) submission are off unless a build or launcher explicitly configures them. Invalid configuration disables the service instead of falling back to a default. |
 | **Durable, portable models** | The native `.tma` file is the editable source of truth. Saved definitions travel with the model so it reopens with the same meaning on another machine or build. |
 | **Backward compatibility** | Supported older native files, legacy format names and unfamiliar catalog identifiers remain readable. Existing valid IDs are preserved on open and save. |
 | **One-step Undo for compound model edits** | Imports, scenario deletion and AI-applied designs are grouped into single undoable changes. View changes and external writes are not model Undo operations. |
@@ -44,7 +44,6 @@ flowchart LR
 
   storage[(Browser storage<br/>localStorage and IndexedDB)]
   files[(Local files<br/>.tma .tm7 .json .pmexp)]
-  pubsub[Azure Web PubSub<br/>optional]
   ai[AI provider<br/>Azure OpenAI, Claude CLI or Codex CLI<br/>optional]
   ado[Azure DevOps Boards<br/>optional]
   tools[Threat Modeling Tool, Visio,<br/>Excel, web browser]
@@ -54,7 +53,6 @@ flowchart LR
   deployer -- build-time configuration<br/>and Custom Libraries --> sds
   sds <--> storage
   sds <--> files
-  sds <-. encrypted Yjs updates .-> pubsub
   sds -. scenario context or design request .-> ai
   sds -. accepted work items .-> ado
   sds -- TM7, VSDX, HTML, XLSX, PNG --> tools
@@ -77,8 +75,8 @@ profile preference or URL cannot change it.
 | Local AI with Claude or Codex | `npm run dev:ai:local` after provider setup, or the AI launcher with that provider | Vite plus a local `/api/design-assistant` bridge ([`scripts/local-ai-vite.mjs`](../scripts/local-ai-vite.mjs)); CLIs run through [`localProviders.ts`](../api/design-assistant/localProviders.ts) | Design Assistant only |
 | Local AI with Azure | `npm run dev:ai` or the AI launcher with Azure selected | Vite proxies `/api/design-assistant` to local Azure Functions on port 7071; Functions calls the selected Azure deployment | Design Assistant only |
 | Local ADO | `npm run dev:ado` with an explicitly configured SPA registration | Vite plus a localhost ADO relay ([`scripts/local-ado-vite.mjs`](../scripts/local-ado-vite.mjs)) | ADO submission only |
-| Hosted | `npm run build` (`dist/`) served by an explicitly configured host with optional [`api/`](../api) Functions | `collab-token`, `design-assistant`, `ado-work-items` Functions | Whatever the selected service configuration enables |
-| Standalone | `npm run build` (`dist-single/index.html`) | None; one self-contained HTML file, which can also embed a model | Explicitly configured collaboration and Assistant endpoints may use the network; collaboration also requires a hosted share destination |
+| Hosted | `npm run build` (`dist/`) served by an explicitly configured host with optional [`api/`](../api) Functions | `design-assistant` and `ado-work-items` Functions; the retired `collab-token` route returns 410 | Design Assistant and ADO submission, when explicitly configured |
+| Standalone | `npm run build` (`dist-single/index.html`) | None; one self-contained HTML file, which can also embed a model | An explicitly configured Assistant endpoint may use the network |
 
 The [advanced configuration runtime table](advanced-configuration.md#runtime-modes)
 lists the launcher equivalents and setup requirements. The root launchers
@@ -97,18 +95,14 @@ flowchart TB
   end
   subgraph Azure [Azure, hosted mode only]
     host[Application host]
-    fcollab[collab-token Function]
     fda[design-assistant Function]
     fado[ado-work-items Function]
-    wps[Web PubSub]
     aoai[Azure OpenAI]
   end
   vite --> spa
   spa -. AI mode .-> bridge --> cli
   spa -. ADO mode .-> relay
   host --> spa
-  spa -. token .-> fcollab --> wps
-  spa <-. ciphertext .-> wps
   spa -. signed-in users only .-> fda --> aoai
   spa -. same-origin with user ADO token .-> fado
 ```
@@ -134,14 +128,13 @@ flowchart TB
   domain[Domain logic<br/>types, policy, IssueManager,<br/>dfdSemantics, dataPropagation, diff]
   io[Format adapters<br/>tm7Import/Export, tmcImport,<br/>privacyManagerImport, vsdxExport,<br/>reportExport, findingsExport, adoExport]
   persist[Persistence<br/>autosave, embeddedDoc, documentFormat]
-  collab[Collaboration<br/>collab/ Yjs + Web PubSub + AES-GCM]
   assist[Design Assistant<br/>designAssistant, threatModelDesigner,<br/>aiProvider, breachSimulation]
   shared[shared/ contracts<br/>used by browser and API]
 
   main --> lib --> app --> store & ui
   app --> views
   views --> store
-  store --> domain & io & persist & collab
+  store --> domain & io & persist
   views --> assist --> shared
   io --> domain
 ```
@@ -150,13 +143,13 @@ flowchart TB
 |---|---|---|
 | Bootstrap | Captures the parsed HTML for standalone export before React mounts, loads build-selected Custom Libraries, mounts the app in `StrictMode` inside an error boundary. | [`main.tsx`](../src/main.tsx), [`libraries/bootstrap.ts`](../src/libraries/bootstrap.ts), [`AppErrorBoundary.tsx`](../src/components/AppErrorBoundary.tsx) |
 | Shell and UI state | Layout, theme, inspector placement, autosave interval and other per-browser presentation settings. | [`App.tsx`](../src/App.tsx), [`uiShell.tsx`](../src/uiShell.tsx) |
-| Store | Owns the working document, selection, filters, active scenario and Undo/Redo history; coordinates profile libraries, collaboration and document mutations. | [`store.tsx`](../src/store.tsx) |
+| Store | Owns the working document, selection, filters, active scenario and Undo/Redo history; coordinates profile libraries and document mutations. | [`store.tsx`](../src/store.tsx) |
 | Views | React components that read from the store and call its operations. Graph editing uses `@xyflow/react`; the sequence view renders the same scenario as a call timeline. Switching views never changes the document. | [`components/`](../src/components) |
 | Domain logic | Pure functions and classes: model types and catalog lookups, node policy, deterministic analysis, DFD role and scope resolution, data propagation and semantic diff. | [`types.ts`](../src/types.ts), [`policy.ts`](../src/policy.ts), [`IssueManager.ts`](../src/IssueManager.ts), [`dfdSemantics.ts`](../src/dfdSemantics.ts), [`dataPropagation.ts`](../src/dataPropagation.ts), [`diff.ts`](../src/diff.ts) |
 | Libraries and catalogs | Shipped JSON catalogs plus profile-editable Authentication, Classification and Communication libraries, and build-selected Custom Libraries. | [`src/data/`](../src/data), [`authentication.ts`](../src/authentication.ts), [`classificationLibrary.ts`](../src/classificationLibrary.ts), [`protocols.ts`](../src/protocols.ts), [`libraries/`](../src/libraries) |
 | Format adapters | Convert between the native model and external formats. Each adapter documents what it maps and what it drops. | See [section 8](#8-import-and-export-adapters) |
 | Persistence | Browser autosave, native file wrapper, and standalone HTML self-embedding. | [`autosave.ts`](../src/autosave.ts), [`documentFormat.ts`](../src/documentFormat.ts), [`embeddedDoc.ts`](../src/embeddedDoc.ts) |
-| Collaboration | Mirrors the document into a Yjs document, encrypts updates with a room key, and relays them through Web PubSub. | [`collab/`](../src/collab), [`api/collab-token`](../api/collab-token) |
+| Retired collaboration | Legacy Yjs helpers kept for compatibility. Service resolution always reports collaboration as disabled, so no room, room cache or relay connection is created. The token route returns 410. | [`collab/`](../src/collab), [`api/collab-token`](../api/collab-token) |
 | Design Assistant | Builds a bounded, scenario-scoped request; validates responses against strict schemas; applies AI designs as one undoable change; animates an attack path built from connected flows near the top AI finding. | [`designAssistant.ts`](../src/designAssistant.ts), [`threatModelDesigner.ts`](../src/threatModelDesigner.ts), [`breachSimulation.tsx`](../src/breachSimulation.tsx), [`api/design-assistant`](../api/design-assistant), [`shared/`](../shared) |
 | Work submission | Local work-item queue, CSV and Excel templates, and explicit ADO submission with a durable browser journal that blocks unsafe retries, including ambiguous creation results. It is not a cross-browser duplicate guarantee. | [`workItems.ts`](../src/workItems.ts), [`workSubmission.ts`](../src/workSubmission.ts), [`adoClient.ts`](../src/adoClient.ts), [`adoExport.ts`](../src/adoExport.ts), [`shared/adoContract.ts`](../shared/adoContract.ts), [`api/ado-work-items`](../api/ado-work-items) |
 
@@ -226,8 +219,8 @@ saved-definition rules.
   deletion, AI-applied designs, Analyze) compute the new document first and
   apply it once, so they are one Undo step. History holds up to 100 entries.
 - **One normalization gate.** Every document from outside the store (native
-  open, JSON import, autosave recovery, embedded standalone HTML and
-  collaboration peers) passes through `normalizeDoc` in
+  open, JSON import, autosave recovery and embedded standalone HTML)
+  passes through `normalizeDoc` in
   [`store.tsx`](../src/store.tsx). It validates shapes, keeps unfamiliar but
   valid identifiers, and rejects or repairs malformed values without
   regenerating valid IDs. Text and numeric checks default malformed values
@@ -291,21 +284,13 @@ sequenceDiagram
   Store->>Store: one snapshot, setDoc, open Findings
 ```
 
-### Collaboration
+### Collaboration (retired)
 
-```mermaid
-sequenceDiagram
-  participant A as Peer A browser
-  participant Tok as collab-token Function
-  participant WPS as Web PubSub group
-  participant B as Peer B browser
-  A->>A: generate room ID and 32-byte key in URL fragment
-  A->>Tok: request token for room (no key sent)
-  Tok-->>A: short-lived token for one group
-  A->>WPS: AES-GCM encrypted Yjs updates
-  WPS->>B: ciphertext only
-  B->>B: decrypt, rebuild doc from Yjs, normalizeDoc, render
-```
+Live room collaboration is retired in every build. Legacy endpoint settings
+cannot enable it, room links are ignored, and the `collab-token` route returns
+HTTP 410 without issuing tokens. To work together, exchange `.tma` files through
+an approved channel. See [collaboration retirement](advanced-configuration.md#collaboration)
+for what operators of existing deployments still need to do.
 
 ### Design Assistant request
 
@@ -411,9 +396,8 @@ See [Custom Libraries](custom-libraries.md) for the package contract.
   users authenticated by the hosting layer and calls Azure OpenAI through
   `DefaultAzureCredential`, so no model key reaches the browser. The ADO relay
   requires a same-origin HTTPS request carrying the user's own ADO bearer
-  token. The collaboration token route is anonymous and issues 60-minute
-  tokens scoped to one room. Existing hosting route configuration enforces
-  these access rules.
+  token. The retired collaboration token route always returns 410. Existing
+  hosting route configuration enforces these access rules.
 - **Content security policy on production HTML surfaces.** The hosted app sends a
   content security policy that allows scripts only from its own origin and
   forbids framing, plus `X-Content-Type-Options: nosniff` and
@@ -425,8 +409,8 @@ See [Custom Libraries](custom-libraries.md) for the package contract.
   The local Vite development page has no CSP; see the
   [tool threat model](tool-threat-model.md) for the remaining trust boundaries.
 - **Explicit external effects.** Optional services require configuration.
-  Opening a room link joins that configured room; sending an AI request and
-  submitting to ADO are separate user actions. Normal local mode enables none
+  Sending an AI request and submitting to ADO are separate user actions.
+  Opening an old room link contacts nothing. Normal local mode enables none
   of these services, and Undo cannot reverse an external write.
 - **Accessibility and layout.** Controls are keyboard reachable with visible
   focus, and automated checks cover 320 to 1366 CSS-pixel widths in light and
@@ -442,11 +426,11 @@ See [Custom Libraries](custom-libraries.md) for the package contract.
 | Browser-only app with no required backend | Reviews often involve sensitive designs; local use needs no account, tenant or data egress. | Core modeling runs in the browser. Optional server-side services stay off by default. |
 | Shared entities with per-scenario membership | A service appears in many workflows; renaming it once must update all of them. | Call order, data attachments, retention and comments live on scenarios. Deleting a scenario must not delete shared members still used elsewhere. |
 | Full-document snapshots for Undo | Supports grouped Undo for compound model changes, including imports and AI designs. | Memory and autosave size grow with model size. In-memory history is capped at 100 entries per stack; autosave keeps at most 25 and retries with less if saving fails. |
-| One `normalizeDoc` gate for every inbound document | Files, autosave and collaboration peers are equally untrusted, so they share model validation. | Define and check how each new field survives normalization and older readers. |
+| One `normalizeDoc` gate for every inbound document | Files, autosave and embedded models are equally untrusted, so they share model validation. | Define and check how each new field survives normalization and older readers. |
 | Rule-keyed finding reconciliation | Reviewer status and replies must survive repeated Analyze runs. | Rule `kind` strings are a compatibility contract. Renaming one requires retirement handling, as done for the legacy production-identity kinds. |
 | Saved definitions travel with the model | Models move between people, profiles and builds with different libraries. | Files are larger. Conflicts between saved and installed definitions are shown to the user, not auto-resolved. |
 | Build-time service selection that fails closed | A model, link or preference must not be able to redirect data to a service. | Changing services requires a rebuild or relaunch. Invalid configuration disables the feature. |
-| End-to-end encrypted collaboration with the key in the URL fragment | The relay should see only ciphertext. Browsers do not send fragments to servers. | Anyone with the link can read and edit. Peers are equal and edits are not attributed. |
+| Retire live room collaboration | The feature was unused, and removing it takes a relay, an anonymous token route and peer input out of the trust model. | Reviewers exchange `.tma` files and use **File > Compare to previous**. Legacy helpers and caches remain, but cannot open a room. |
 | Repository-owned single-file inliner | Avoids a plugin dependency chain with unpatched transitive packages. | The project maintains [`scripts/single-file-build.mjs`](../scripts/single-file-build.mjs) and its tests. |
 
 ## 13. Quality and testing
@@ -463,9 +447,9 @@ requires.
 
 - `store.tsx` and `components/Toolbar.tsx` hold most operations and commands.
   Changes there affect many workflows; keep the matching browser suites close.
-- Older builds can drop newer metadata when they write to a shared model or
-  room. Use matching current builds for every collaboration peer and keep an
-  editable `.tma` backup.
+- Older builds can drop newer metadata when they save a shared model. Use
+  matching current builds when exchanging files and keep an editable `.tma`
+  backup.
 - External-format drawings and reports can omit model information. Native
   `.tma` and the model embedded in standalone HTML retain the editable document.
 - The tool documents design intent. It does not discover services, inspect

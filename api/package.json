@@ -2,7 +2,7 @@
   "name": "secure-design-studio-collab-api",
   "version": "1.0.0",
   "private": true,
-  "description": "Azure Functions for SecureDesignStudio collaboration. Issues short-lived Web Pub/Sub client tokens scoped to a single room.",
+  "description": "Azure Functions for SecureDesignStudio Assistant and Work integrations. The retired collaboration route returns 410.",
   "main": "dist/api/collab-token/index.js",
   "scripts": {
     "build": "tsc",

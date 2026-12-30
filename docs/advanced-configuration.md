@@ -96,11 +96,10 @@ A missing endpoint is a model gap, not a successful review.
 **Review > Analyze is unchanged by scope choices.** Scope edits also leave
 existing findings and reviewer decisions unchanged.
 
-Save `.tma` to retain roles and scenario reasons. Use current versions for all
-collaborators; older versions or external formats may lose these details.
-If collaborators edit different scope reasons in the same scenario at the
-same time, one saved set of reasons can replace the other. Coordinate those
-edits. Node-catalog exports include type defaults, not individual scope reasons.
+Save `.tma` to retain roles and scenario reasons. Use current versions when
+exchanging files; older versions or external formats may lose these details.
+Coordinate edits to exchanged files to avoid replacing another person's changes.
+Node-catalog exports include type defaults, not individual scope reasons.
 
 ### Reuse scenarios without duplicating services
 
@@ -292,17 +291,17 @@ Organization-specific choices may require a Custom Library.
 New browser profiles use light mode. Choose **Settings > Dark Theme** to change
 it. **Reset all preferences** returns to light mode without changing the model.
 
-### Collaborate or use optional AI
+<a id="collaborate-or-use-optional-ai"></a>
 
-**About** shows whether collaboration and Design Assistant are configured and
-where they connect. Configuration does not guarantee that you have access or
-that the service is reachable.
+### Retired collaboration and optional AI
 
-Ordinary `npm run dev` keeps collaboration and AI disabled. No local mode
-enables collaboration. An approved deployed or standalone copy can offer
-encrypted rooms through the status menu.
-**Share the full room link only with authorized people:** it contains the
-decryption key. Rooms share model content, not browser library preferences.
+**About** shows collaboration as retired and the availability of Design
+Assistant. Assistant configuration does not guarantee that you have access
+or that the service is reachable.
+
+Room collaboration is retired in every build, including builds with legacy
+service settings. Old room links are inert and do not share the local model.
+Ordinary `npm run dev` also keeps AI disabled.
 
 For AI review, choose a specific scenario, then **Review > Design Assistant**.
 Chat and AI Analysis use your configured provider. They receive the active
@@ -332,9 +331,9 @@ not execute an attack or verify exploitability. Its Bug and Task actions link
 remediation to the originating findings without creating it twice. Navigating
 the diagram does not automatically refresh the analysis.
 
-Chat and unsent drafts are not saved in `.tma` or shared with collaborators.
+Chat and unsent drafts are not saved in `.tma`.
 Changing the provider clears chat but keeps saved findings. Opening a different
-model or room clears the old conversation. Reloading clears unsent drafts.
+model clears the old conversation. Reloading clears unsent drafts.
 You can drag the chat box's bottom-right handle to make it taller.
 
 #### Move the whole inspector
@@ -562,7 +561,7 @@ instead of guessing a replacement. It does not install a missing library.
 See [saved definitions](catalog-snapshots.md) and
 [model compatibility](model-compatibility.md).
 
-Use current versions for editing and collaboration. Older versions and external
+Use current versions for editing and file exchange. Older versions and external
 formats may discard newer roles, scope reasons, guidance, annotations, or saved
 findings. Keep `.tma` and separate library JSON backups.
 
@@ -701,8 +700,7 @@ Reopening a standalone HTML file loads its embedded model first.
 See [browser recovery](advanced-configuration.md#browser-recovery) before
 clearing storage.
 
-Local imports do not upload files. If you are in a collaboration room, however,
-the resulting model edits are shared with the room.
+Local imports do not upload files. Room collaboration is retired.
 
 ## Troubleshooting and quick reference
 
@@ -718,7 +716,7 @@ the resulting model edits are shared with the room.
 | Cannot attach data | Check classification, request/response direction, and receiver policy. Do not weaken policy just to remove a warning. |
 | Recovery missing or storage full | Save `.tma`. Check the browser profile, site address, and storage permissions. Back up before clearing site data. |
 | Unknown authentication or differing definitions | **Review authentication methods (N)** opens the list of referenced methods that are missing, unavailable or conflict with an installed contract. In **Model > Customize authentication**, **Unused saved definitions** is for maintenance and **Model authentication notes** explains valid saved differences that need no action. **Affected items** lists where methods are used; a compatibility notice is not an authentication failure. |
-| Collaboration unavailable locally | Expected: local modes do not enable collaboration. Use an approved deployed or standalone copy configured for rooms. |
+| Collaboration unavailable | Expected: legacy room collaboration is retired in all builds. Save and exchange `.tma` files through an approved channel instead. |
 | AI analysis disabled with a model open | Select a specific scenario rather than Show all, then check provider configuration. |
 | Inspector hidden or on the wrong tab | **View > Inspector** reopens it; **View > Properties** returns to details. Unpin the tab if you want it to follow selection. |
 
@@ -776,8 +774,8 @@ The following table is a configuration reference, not another setup checklist.
 | `npm run start:ai -- --provider claude` or `--provider codex` (`npm run dev:ai:local`) | Explicit opt-in: Vite on 5173 serves the app and local CLI bridge in one process. No Azure Functions host, API package installation, or Azure credentials. Collaboration stays disabled. |
 | `npm run start:ai -- --provider azure` (`npm run dev:ai`) | Explicit opt-in: Vite on 5173, API build watcher, and local Azure Functions on 7071. The bridge calls your Azure deployment. Collaboration stays disabled. |
 | `npm run dev:ado` | Separate explicit opt-in: Vite and delegated ADO adapter on 5173; requires an administrator-provided SPA registration. No AI or collaboration. |
-| Deployed `dist` | Local modeling by default. Collaboration and Assistant require explicit build configuration; using them is a network operation. |
-| Standalone `dist-single\index.html` | Browser-openable local editor by default. Explicitly configured services may use the network; collaboration also requires a hosted share destination. |
+| Deployed `dist` | Local modeling by default. Explicitly configured Assistant requests use the network. Collaboration is retired. |
+| Standalone `dist-single\index.html` | Browser-openable local editor by default. An explicitly configured Assistant may use the network. Collaboration is retired. |
 
 `npm start` and `npm run start:ai` are prerequisite-checking launchers, as are
 the root PowerShell and POSIX wrappers. The lower-level npm scripts shown
@@ -828,9 +826,10 @@ file. Its schema is:
 }
 ```
 
-All fields are required; empty endpoint strings disable those capabilities.
-A file that enables collaboration must also supply its hosted app URL, so the
-same selection can be used for standalone sharing and CLI origin validation.
+All fields are required; empty Assistant endpoint strings disable that capability.
+The collaboration fields remain accepted for configuration-file compatibility
+but cannot enable collaboration. Prefer empty strings for both fields. Legacy
+nonempty token endpoints still require a valid hosted app URL to pass file validation.
 The ID/name identify the selected configuration in About. The reader allows one
 regular local file up to 16 KiB, with a bounded read. No directory discovery,
 remote download, scripts, room-link overrides or model-installed settings.
@@ -840,7 +839,8 @@ a whole, including both Assistant delivery settings.
 
 Alternatively, without a file selection, explicitly supply
 `VITE_COLLAB_TOKEN_ENDPOINT`, `VITE_COLLAB_APP_URL` and/or
-`VITE_DESIGN_ASSISTANT_ENDPOINT`. Unset or empty values are disabled. File
+`VITE_DESIGN_ASSISTANT_ENDPOINT`. Collaboration overrides are legacy inputs and
+cannot enable rooms; unset or empty Assistant values disable Assistant. File
 selection and these overrides **cannot be combined**, even with empty
 overrides; conflicts disable services. Remove all four variables for a
 plain disconnected build. Merely having an internal configuration file or
@@ -855,9 +855,7 @@ local AI retains its separately selected fixed localhost workflow.
 Service URLs support HTTP(S) without embedded credentials, query parameters or
 fragments. Never put API keys in frontend configuration. The Assistant supports
 an explicit same-origin path, such as `/api/design-assistant`, in hosted builds
-only. A standalone file requires absolute service URLs and a valid hosted
-`VITE_COLLAB_APP_URL` to make collaboration links usable by recipients.
-Hosted sharing continues to use the current page's origin and path.
+only. A standalone file requires an absolute Assistant URL.
 
 **About** displays effective service availability and the configured addresses.
 The Assistant panel repeats its destination before a user sends model context.
@@ -878,9 +876,9 @@ artifacts and symbolic links. It is not signed provenance, an authorization
 check or public-release approval. The browser does not fetch this receipt,
 and standalone export still downloads one HTML file.
 
-Disabled collaboration ignores room/key fragments without interpreting them,
-creating room persistence or requesting tokens. Ordinary local Vite remains
-collaboration-disabled regardless of endpoint values. The local AI workflow
+Retired collaboration ignores room/key fragments without interpreting them,
+creating room persistence or requesting tokens, regardless of endpoint values
+or delivery format. The local AI workflow
 still uses only its fixed localhost endpoint; disabling or misconfiguring a
 service does not affect local editing, autosave, native imports or exports.
 
@@ -1023,7 +1021,7 @@ boundary decisions. All original operations still undergo catalog, reference,
 scope and order validation before any fallback; malformed or unauthorized
 output remains an atomic error. Neither fallback nor annotations certify the
 design. Components and annotation share one Undo/Redo step and persist through
-native save/open, autosave and collaboration using the existing annotation
+native save/open and autosave using the existing annotation
 format, without a document schema version change.
 Scenario annotations are included as explicitly untrusted author notes in the
 next design context, so the owner can resolve a decision and request a connected
@@ -1216,8 +1214,8 @@ lookup or security certification.
 
 Completed AI findings and their analysis snapshot are saved model data, including
 untriaged findings, decisions, reviewer severity, classification, scope counts,
-open questions and coverage notes. Native files, autosave, standalone HTML and
-current collaboration peers retain them. Decisions are undoable. **Fix** can
+open questions and coverage notes. Native files, autosave and standalone HTML
+retain them. Decisions are undoable. **Fix** can
 create or link Work, or apply a supported diagram repair after a separate
 preview. Deleting a linked work item returns the finding to **Needs triage**.
 A new AI analysis keeps decisions and other scenarios' findings, replaces that
@@ -1227,28 +1225,27 @@ setup and remains a separate operation.
 
 ## Collaboration
 
-In a collaboration-enabled build, use the status menu to **Start
-collaboration**, copy the room link, or **Leave collaboration**. Joining a
-valid shared link connects to the existing room; ordinary localhost Vite
-does not join rooms.
+Legacy room collaboration is retired. The status menu reports its retirement;
+starting or joining rooms is disabled, including when a URL contains `room` and
+`key` fragments or a build retains legacy endpoint settings. Local recovery,
+editing, Undo/Redo and native `.tma` import/export remain available.
 
-Web PubSub carries encrypted document synchronization. The AES key is in
-the URL fragment after `#`, which is not part of the browser's HTTP request
-to the app server. The full link is nevertheless a bearer secret: anyone
-with it can join and decrypt the room. Share privately with authorized
-participants, never in logs, public issues, screenshots, or command lines.
-Leaving a room is not revocation of a link already given to someone else.
+The `collab-token` API returns HTTP **410 Gone** and never issues tokens,
+regardless of Web PubSub environment settings. Existing synchronization and
+document-conversion helpers remain for offline compatibility; they do not
+enable room access.
 
-A room synchronizes diagram state, including saved authentication
-definitions, not each participant's browser-profile Authentication Library
-preferences. Use compatible builds; readers before 0.1.5 can discard new or
-custom auth IDs. Older peers cannot be reliably detected or prevented.
-Save a `.tma` backup rather than treating a live room as archival storage.
+Operators must deploy both the updated frontend and API (or disable/remove the
+old token function) to retire an existing deployment. Replace previously
+distributed collaboration-enabled HTML copies as well. This source change
+does not revoke already-issued tokens or close existing WebSocket connections;
+operators must terminate those sessions or disable the old Web PubSub service
+when retiring it. Do not treat hiding the menu or changing only build settings
+as retirement of an old deployment. No cloud resource is changed by a local build.
 
-A standalone file's copied collaboration link opens the configured public
-app, not the sender's local path. Browser restrictions on `file://` network
-access can prevent hosting; use the approved hosted app rather than disabling
-browser protections. Local file editing does not require a room.
+Use `.tma` files and an approved sharing channel instead of room links. Do not
+delete browser recovery or legacy room caches as part of retirement; preserve
+any needed data through your normal recovery and retention process.
 
 ## Browser recovery
 
@@ -1315,7 +1312,7 @@ focused references.
 | External format mapping | [`tm7Import.ts`](../src/tm7Import.ts), [`tm7Export.ts`](../src/tm7Export.ts), [`tmcImport.ts`](../src/tmcImport.ts), [`privacyManagerImport.ts`](../src/privacyManagerImport.ts), [`vsdxExport.ts`](../src/vsdxExport.ts) |
 | Native recovery and embedded files | [`src/autosave.ts`](../src/autosave.ts), [`src/embeddedDoc.ts`](../src/embeddedDoc.ts) |
 | Semantic model comparison | [`src/diff.ts`](../src/diff.ts) |
-| Yjs/Web PubSub and short-lived room tokens | [`src/collab`](../src/collab), [`api/collab-token`](../api/collab-token) |
+| Retired room transport / offline compatibility helpers and token tombstone | [`src/collab`](../src/collab), [`api/collab-token`](../api/collab-token) |
 | AI request and local configuration | [`src/designAssistant.ts`](../src/designAssistant.ts), [`api/design-assistant`](../api/design-assistant), [`configure-local-ai.mjs`](../scripts/configure-local-ai.mjs) |
 | Launchers and prerequisite checks | Cross-platform [`launch.mjs`](../scripts/launch.mjs); Windows [`Start-SecureDesignStudio.ps1`](../Start-SecureDesignStudio.ps1), [`Start-SecureDesignStudio-WithAI.ps1`](../Start-SecureDesignStudio-WithAI.ps1), [`launcher-common.ps1`](../scripts/launcher-common.ps1); POSIX [`start-securedesignstudio.sh`](../start-securedesignstudio.sh), [`start-securedesignstudio-with-ai.sh`](../start-securedesignstudio-with-ai.sh) |
 

@@ -1,6 +1,6 @@
 # Threat model of SecureDesignStudio itself
 
-*Updated: 2026-11-02 - First version, based on the 2026-10 cross-platform and security audit.*
+*Updated: 2026-12-30 - Live room collaboration is retired: TB2 and S8 closed in source.*
 
 This page models the tool, not the systems you model with it. It is meant for
 maintainers and for anyone who deploys or hosts SecureDesignStudio (SDS).
@@ -20,26 +20,27 @@ three ways:
 - **Standalone:** one self-contained HTML file (`dist-single/index.html`, or a
   model exported as application HTML) opened from disk.
 - **Hosted (optional):** an explicitly configured application host with three Azure Functions:
-  `api/collab-token`, `api/design-assistant` and `api/ado-work-items`.
+  `api/design-assistant`, `api/ado-work-items` and the retired
+  `api/collab-token`, which always returns 410.
 
 Connected features are off by default and need explicit configuration:
-collaboration (Yjs over Azure Web PubSub) and the AI Design Assistant (Azure
+the AI Design Assistant (Azure
 OpenAI when hosted; Azure, Claude Code, Codex CLI or GitHub Copilot when local), plus Azure
 DevOps work-item submission. Local ADO uses the separate `npm run dev:ado`
 mode with an administrator-supplied SPA registration; ordinary local startup
-does not enable the ADO relay, AI or collaboration.
+does not enable the ADO relay or AI. Live room collaboration (Yjs over Azure
+Web PubSub) is retired and cannot be enabled by configuration.
 
 ## Assets
 
 | Asset | Why it matters |
 |---|---|
 | Threat models (`.tma` and autosave) | Describe a system's architecture, weaknesses and open issues. Disclosure helps an attacker; tampering hides risk |
-| Collaboration room key | Anyone holding the `#key=` URL fragment can read and edit the shared model |
 | User's AI subscription or Azure deployment | Paid capacity; misuse costs money and sends model content to a provider |
 | Caller ADO access token and work items | A confirmed submission writes reviewed model content to the user's chosen ADO project |
 | The user's machine (files, shell, credentials) | Reachable only if the local AI bridge or a CLI escapes its isolation |
 | Integrity of exported artifacts | Reports and TM7/VSDX files are shared with reviewers who trust them |
-| Hosted Azure resources and identities | Web PubSub, Azure OpenAI and the API host's managed identity |
+| Hosted Azure resources and identities | Azure OpenAI and the API host's managed identity |
 | Build output and dependencies | What users actually run; the dev server is the end-user runtime |
 
 ## Trust boundaries
@@ -47,7 +48,7 @@ does not enable the ADO relay, AI or collaboration.
 | ID | Boundary | Untrusted side |
 |---|---|---|
 | TB1 | Browser app ↔ model files and libraries | Any imported file: `.tma`, `.tm7`, `.tmc`, `.pmexp`, scenario JSON, custom libraries |
-| TB2 | Browser app ↔ collaboration peers via Azure Web PubSub | Other room members and the relay service |
+| TB2 | *Retired:* browser app ↔ collaboration peers via Azure Web PubSub | None in current builds; older deployments still have this boundary |
 | TB3 | Local AI bridge on the Vite dev server ↔ browser pages and the `claude`/`codex` CLIs | Other web origins, other local processes, model text acting as a prompt, CLI output |
 | TB4 | Hosted application and its API ↔ the internet | Anonymous and signed-in callers |
 | TB5 | SDS ↔ readers of exported artifacts | Wherever a report, standalone HTML, `.tm7` or `.vsdx` ends up |
@@ -58,12 +59,11 @@ does not enable the ADO relay, AI or collaboration.
 | Entry point | Boundary | Reached by |
 |---|---|---|
 | File open and import dialogs | TB1 | A user opening a file someone sent |
-| Autosave and collaboration cache in browser storage | TB1, TB2 | Reloading the app |
+| Autosave in browser storage | TB1 | Reloading the app |
 | `SDS_LIBRARY_PATHS` library manifests | TB1 | Deployment configuration, read at dev-server start or build |
-| Encrypted Yjs updates from the room | TB2 | Room members |
 | `POST`/`GET /api/design-assistant` on the dev server (AI mode only) | TB3 | Browser pages and local processes |
 | CLI stdout and event stream | TB3 | The provider's model response |
-| `GET /api/collab-token` | TB4 | Anyone on the internet (anonymous) |
+| `GET /api/collab-token` (retired) | TB4 | Anyone on the internet; always answers 410 |
 | `POST /api/design-assistant` (hosted) | TB4 | Users authenticated by the hosting layer |
 | `POST /api/ado-work-items` (explicit local ADO or hosted mode) | TB3, TB4 | Same-origin callers presenting their own ADO bearer token |
 | Exported HTML report, standalone HTML, `.tm7`, `.vsdx`, PNG | TB5 | Recipients opening them |
@@ -73,8 +73,7 @@ does not enable the ADO relay, AI or collaboration.
 
 ### TB1: model files and libraries
 
-A malicious file can inject exactly what a collaboration peer can: both go
-through `normalizeDoc` in `src/store.tsx`.
+Every imported model goes through `normalizeDoc` in `src/store.tsx`.
 
 | STRIDE | Threat | Mitigation in place | Residual |
 |---|---|---|---|
@@ -87,15 +86,15 @@ through `normalizeDoc` in `src/store.tsx`.
 | DoS, Tampering | Very large imports; `__proto__` keys | Prototype changes stay on a local object (no global pollution) | **S9, open** (Info; self-DoS only) |
 | EoP | Custom library carries code | Libraries are declarative JSON only. Selected by deployment config, at most 16 paths, 1 MiB per manifest, 4 MiB total, resolved with `realpath` | Confidential libraries are baked into builds; see TB5 |
 
-### TB2: collaboration peers
+### TB2: collaboration peers (retired)
+
+Current builds have no collaboration peers. The ID is kept so existing
+references stay valid.
 
 | STRIDE | Threat | Mitigation in place | Residual |
 |---|---|---|---|
-| Info disclosure | The relay or an eavesdropper reads the model | AES-256-GCM per message (`src/collab/crypto.ts`). The 32-byte key lives in the URL fragment, which browsers never send to a server; the key length is enforced on import | The service sees room IDs, timing and message sizes. A link pasted into chat or a ticket leaks the key |
-| Spoofing, Repudiation | A key holder edits without attribution | None. Every key holder is a full, equal peer | Owner decision (S8) |
-| Tampering | A peer sends a malformed model | Remote state goes through `normalizeDoc` (`src/collab/reconcile.ts`), so TB1 controls apply; undecryptable messages are dropped | The error boundary does not clear the room's IndexedDB cache; leaving the room link is the recovery |
-| DoS | Outsiders flood a room | Messages without the key are dropped | No rate limit (S8) |
-| Tampering | A local build is pointed at a third-party relay | Local Vite refuses a collaboration token endpoint or assistant endpoint override (`vite.config.ts`) | None |
+| Info disclosure, Tampering | Live rooms exchange model content with other people | Collaboration always resolves to disabled (`src/serviceConfiguration.ts`), whatever the build settings. Room links are left uninterpreted; no room, room cache, token request or WebSocket is created | Older deployments and older standalone HTML copies keep their original behavior until replaced |
+| Info disclosure | A room cache from an older build stays in browser storage | Current builds do not open it | The cache stays on the device until the user clears site data |
 
 ### TB3: local AI bridge and CLIs
 
@@ -121,7 +120,7 @@ the selected local provider through `api/design-assistant/localProviders.ts`.
 |---|---|---|---|
 | Spoofing, EoP | Anyone uses the hosted assistant | The hosting route allows only the `authenticated` role. The function calls Azure OpenAI with `DefaultAzureCredential`, so no key reaches the browser. Hosted requests may use only the `azure` provider | Function `authLevel` is `anonymous`; protection relies on the hosting route rule |
 | Spoofing, Tampering, Info disclosure | A caller submits work to ADO or sends its token to another host | The hosted relay is default-off, requires same-origin HTTPS and a caller bearer token, validates destinations and drafts, and forwards only to the fixed ADO Services host with redirects rejected. Local ADO additionally requires exact loopback Host, Origin and socket checks; no service identity or retry is used | The host permits anonymous routing; ADO authorizes the caller token. Local non-browser processes can forge Origin. Reconcile ambiguous creation results before retrying |
-| Spoofing, DoS | Anyone gets a collaboration token | Room IDs must match `^[A-Za-z0-9_-]{6,64}$`; tokens grant join and send for one group and expire after 60 minutes | Anonymous, CORS `*`, no rate limit, `err.message` returned to the caller (S8) |
+| Spoofing, DoS | Anyone gets a collaboration token | The route returns 410 for every request. It loads no credentials and issues no tokens | Tokens issued by an older deployment last up to 60 minutes, and open connections persist until closed |
 | Tampering, Info disclosure | Clickjacking, MIME sniffing, injected script on the hosted app | The hosting configuration sends a CSP (`script-src 'self'`, `frame-ancestors 'none'`, `object-src`/`base-uri 'none'`), `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. The standalone build carries a meta CSP that pins its inline script by SHA-256 | `connect-src` allows any `https:`/`wss:` because endpoints are configured per deployment. The Vite dev server used by `npm run dev` has no CSP (S6 fixed for hosted and standalone) |
 | EoP | Vulnerable API dependency | `@azure/identity` 4.14.1 (#24) brings a fixed `@azure/msal-node` (GHSA-xcx6-jx8p-x3h5). CI audits API production dependencies | None known (S3 fixed) |
 | Info disclosure | Secrets committed | `api/local.settings.json` and `.env*` are ignored; only a template is tracked | Ignore rules do not scan history or prevent deliberate secret commits; maintainers must review committed material |
@@ -158,7 +157,7 @@ the selected local provider through `api/design-assistant/localProviders.ts`.
 
 ## Open items
 
-| ID | Severity | Status (2026-11-02 working tree) |
+| ID | Severity | Status (2026-11-02 working tree; S8 updated 2026-12-30) |
 |---|---|---|
 | S1 | Medium | Fixed: report link allow-list, import normalization, report CSP, regression test |
 | S2 | High (advisory) | Fixed on `main` (#22): Vite 8.3.5; `npm audit` reports no advisories |
@@ -167,14 +166,17 @@ the selected local provider through `api/design-assistant/localProviders.ts`.
 | S5 | Low | Open |
 | S6 | Low | Fixed for hosted application (headers) and standalone (hashed meta CSP); dev server has none |
 | S7 | Low | Fixed: every `<` in the embedded model is escaped; regression test |
-| S8 | Low | Open, **owner decision** (below) |
+| S8 | Low | Closed in source by retiring collaboration (below); existing deployments need operator action |
 | S9 | Info | Partly fixed: positions, sizes and timestamps must be finite numbers (with S4). Prototype keys and import size cap open |
 | S10 | Info | Accepted and documented |
 
-## Owner decision: hosted collaboration
+## Decision: hosted collaboration is retired
 
-Whether hosted collaboration is part of a public release, who operates the
-Web PubSub resource, and whether anonymous token issuance is intended are
-open questions for the project owner. Until they are answered, S8 stays open
-and this page proposes no design. A deployment that enables collaboration
-today accepts the TB2 and TB4 residuals above.
+Live room collaboration is not part of current builds, and anonymous token
+issuance has been removed. That closes S8 in source.
+
+It does not change deployments that are already running. Operators must deploy
+the updated app and API, replace older standalone HTML copies, and close
+remaining connections or shut down the Web PubSub resource. Until then, those
+deployments keep their original collaboration risks. See
+[collaboration retirement](advanced-configuration.md#collaboration).

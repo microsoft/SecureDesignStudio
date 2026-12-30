@@ -36,7 +36,7 @@ export type CollabStatus =
   | "connected"
   | "error";
 
-export { LOCAL_ONLY_COLLAB_MESSAGE } from "../serviceConfiguration";
+export { COLLABORATION_RETIRED_MESSAGE } from "../serviceConfiguration";
 const INVALID_ENDPOINT_MESSAGE =
   "Collaboration token endpoint configuration is invalid.";
 
