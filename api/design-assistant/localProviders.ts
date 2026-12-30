@@ -8,7 +8,8 @@ import type { AiAnalysisModel, AiProviderId, AiProviderStatus } from "../../shar
 const MAX_OUTPUT_BYTES = 1_000_000;
 const READINESS_TIMEOUT_MS = 1_500;
 const REGISTRY_TIMEOUT_MS = 5_000;
-const REQUEST_TIMEOUT_MS = 80_000;
+// Keep in sync with LOCAL_AI_REQUEST_TIMEOUT_MS in shared/aiProviders.ts. Large scenarios exceed 80 seconds.
+const REQUEST_TIMEOUT_MS = 240_000;
 const COPILOT_START_TIMEOUT_MS = 8_000;
 const COPILOT_MODELS_TIMEOUT_MS = 4_000;
 const COPILOT_STOP_TIMEOUT_MS = 3_000;
@@ -19,6 +20,13 @@ let active = false;
 export class LocalProviderError extends Error {
   readonly status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
+}
+
+// The browser is gone, so this status only reaches diagnostics.
+const cancelledError = () => new LocalProviderError(499, "The local AI request was cancelled. No changes were applied.");
+
+function throwIfCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) throw cancelledError();
 }
 
 const CODEX_ALLOWED_ITEMS = new Set(["agent_message", "reasoning", "todo_list"]);
@@ -201,19 +209,27 @@ function copilotFailureHint(error: unknown): string {
 
 async function copilotStage<T>(
   stage: string, operation: () => Promise<T>, timeoutMs: number, diagnostic?: ProviderDiagnostic,
+  signal?: AbortSignal,
 ): Promise<T> {
+  throwIfCancelled(signal);
+  let cancel: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutMessage = `GitHub Copilot ${stage} timed out.`;
   diagnostic?.("githubcopilot", `${stage} started`);
   try {
     return await Promise.race([
-      operation(),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => reject(new LocalProviderError(504, timeoutMessage)), timeoutMs);
+        cancel = () => reject(cancelledError());
+        signal?.addEventListener("abort", cancel, { once: true });
+      }),
+      Promise.resolve().then(() => {
+        throwIfCancelled(signal);
+        return operation();
       }),
     ]);
   } catch (error) {
-    const failure = error instanceof LocalProviderError ? error :
+    const failure = signal?.aborted ? cancelledError() : error instanceof LocalProviderError ? error :
       isRecord(error) && typeof error.message === "string" && /^Timeout after \d+ms waiting for /.test(error.message)
         ? new LocalProviderError(504, timeoutMessage)
         : new LocalProviderError(502, `GitHub Copilot ${stage} failed. ${copilotFailureHint(error)} No fallback was attempted.`);
@@ -221,6 +237,7 @@ async function copilotStage<T>(
     throw failure;
   } finally {
     if (timer) clearTimeout(timer);
+    if (cancel) signal?.removeEventListener("abort", cancel);
   }
 }
 
@@ -345,17 +362,18 @@ export async function resolveLocalExecutable(
 export function runProcess(
   command: string, args: readonly string[], cwd: string, input: string,
   timeoutMs: number, env = childEnvironment(command), includeStderr = false, acceptedExitCodes = [0],
-  diagnostic?: ProviderDiagnostic,
+  diagnostic?: ProviderDiagnostic, signal?: AbortSignal,
 ): Promise<string> {
+  if (signal?.aborted) return Promise.reject(cancelledError());
   return new Promise((resolveOutput, reject) => {
     const child = spawn(command, [...args], {
       cwd, env, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
     let output = "", bytes = 0, stderrCategory = "unspecified CLI error", failure: LocalProviderError | undefined;
-    const stop = (message: string) => {
+    const stop = (reason: string | LocalProviderError) => {
       if (failure) return;
-      failure = new LocalProviderError(502, message);
+      failure = typeof reason === "string" ? new LocalProviderError(502, reason) : reason;
       // No tools/descendants are permitted. On POSIX, also kill our own process
       // group; never kill unrelated processes by executable name.
       if (process.platform !== "win32" && child.pid) {
@@ -363,6 +381,12 @@ export function runProcess(
       } else child.kill("SIGKILL");
     };
     const timer = setTimeout(() => stop("The local AI request timed out. No changes were applied."), timeoutMs);
+    const cancel = () => stop(cancelledError());
+    signal?.addEventListener("abort", cancel, { once: true });
+    const settle = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    };
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       bytes += Buffer.byteLength(chunk);
@@ -378,18 +402,19 @@ export function runProcess(
     });
     child.stdin.on("error", () => stop("The local AI process could not receive the request."));
     child.on("error", () => {
-      clearTimeout(timer);
+      settle();
       reject(new LocalProviderError(503, "The local AI executable could not start."));
     });
     child.on("close", code => {
-      clearTimeout(timer);
+      settle();
       diagnostic?.("process", `exit=${code ?? "terminated"}; output bytes=${bytes}; stderr category=${stderrCategory}`);
       if (failure) reject(failure);
       else if (code === null || !acceptedExitCodes.includes(code)) reject(new LocalProviderError(502,
         "The local AI CLI failed. Check its subscription sign-in and usage limits; no provider fallback was attempted."));
       else resolveOutput(output);
     });
-    child.stdin.end(input);
+    if (signal?.aborted) cancel();
+    else child.stdin.end(input);
   });
 }
 
@@ -408,7 +433,7 @@ async function withWorkspace<T>(work: (cwd: string) => Promise<T>): Promise<T> {
   }
 }
 
-async function rejectManagedConfiguration(provider: "claude" | "codex", cwd: string): Promise<void> {
+async function rejectManagedConfiguration(provider: "claude" | "codex", cwd: string, signal?: AbortSignal): Promise<void> {
   // Policy takes precedence over CLI options. Do not bypass it or claim
   // isolation when host-managed hooks/providers could override this adapter.
   const paths = process.platform === "win32"
@@ -423,12 +448,15 @@ async function rejectManagedConfiguration(provider: "claude" | "codex", cwd: str
         .concat("/Library/Managed Preferences/com.anthropic.claudecode.plist")
       : ["/etc/codex/requirements.toml", "/etc/codex/managed_config.toml"];
   for (const path of paths) {
+    throwIfCancelled(signal);
     try {
       await fs.stat(path);
     } catch (error) {
+      throwIfCancelled(signal);
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw new LocalProviderError(503, "Cannot verify local CLI managed-configuration isolation.");
     }
+    throwIfCancelled(signal);
     throw new LocalProviderError(503, "Host-managed CLI configuration requires a separate isolation review. Use Azure instead.");
   }
   if (provider === "claude" && process.platform === "win32") {
@@ -462,8 +490,9 @@ try {
     let status: string;
     try {
       status = await runProcess(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", probe],
-        cwd, "", REGISTRY_TIMEOUT_MS);
+        cwd, "", REGISTRY_TIMEOUT_MS, childEnvironment(powershell), false, [0], undefined, signal);
     } catch {
+      throwIfCancelled(signal);
       throw new LocalProviderError(503, "Claude registry policy cannot be verified. A separate isolation review is required.");
     }
     if (status !== "absent") {
@@ -472,13 +501,18 @@ try {
   }
 }
 
-async function prepare(provider: "claude" | "codex", cwd: string, diagnostic?: ProviderDiagnostic): Promise<string> {
+async function prepare(provider: "claude" | "codex", cwd: string, diagnostic?: ProviderDiagnostic,
+  signal?: AbortSignal,
+): Promise<string> {
+  throwIfCancelled(signal);
   diagnostic?.("policy", "Checking managed configuration without inference.");
-  await rejectManagedConfiguration(provider, cwd);
+  await rejectManagedConfiguration(provider, cwd, signal);
   diagnostic?.("executable", "Resolving a native executable without running shell wrappers.");
   const command = await resolveLocalExecutable(provider, diagnostic);
+  throwIfCancelled(signal);
   diagnostic?.("capabilities", "Checking required isolation flags.");
-  const help = await runProcess(command, provider === "codex" ? ["exec", "--help"] : ["--help"], cwd, "", READINESS_TIMEOUT_MS);
+  const help = await runProcess(command, provider === "codex" ? ["exec", "--help"] : ["--help"], cwd, "",
+    READINESS_TIMEOUT_MS, childEnvironment(command), false, [0], undefined, signal);
   // Use the advertised prompt option, not the hidden --system-prompt-file.
   const required = provider === "claude"
     ? ["--restricted", "--safe-mode", "--json-schema", "--no-session-persistence", "--system-prompt", "--tools", "--setting-sources"]
@@ -492,10 +526,12 @@ async function prepare(provider: "claude" | "codex", cwd: string, diagnostic?: P
   if (provider === "codex") {
     if (diagnostic) {
       try {
-        const version = await runProcess(command, ["--version"], cwd, "", READINESS_TIMEOUT_MS);
+        const version = await runProcess(command, ["--version"], cwd, "", READINESS_TIMEOUT_MS,
+          childEnvironment(command), false, [0], undefined, signal);
         const semver = /\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?\b/.exec(version)?.[0];
         diagnostic("features", `Codex CLI version: ${semver ?? "unrecognized"}.`);
       } catch {
+        throwIfCancelled(signal);
         diagnostic("features", "Codex CLI version: unavailable.");
       }
     }
@@ -510,8 +546,10 @@ async function prepare(provider: "claude" | "codex", cwd: string, diagnostic?: P
     // toggles, including host policy precedence, before advertising readiness.
     let features: string;
     try {
-      features = await runProcess(command, [...toggles, "features", "list"], cwd, "", READINESS_TIMEOUT_MS);
+      features = await runProcess(command, [...toggles, "features", "list"], cwd, "", READINESS_TIMEOUT_MS,
+        childEnvironment(command), false, [0], undefined, signal);
     } catch {
+      throwIfCancelled(signal);
       throw new LocalProviderError(503, "The installed Codex CLI does not recognize the required isolation features. Update it before selecting this provider.");
     }
     const observed = parseCodexFeatures(features);
@@ -540,7 +578,7 @@ async function prepare(provider: "claude" | "codex", cwd: string, diagnostic?: P
     // does not run inference/tools; the actual exec ignores config separately.
     : ["-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
       "-c", 'cli_auth_credentials_store="file"', "login", "status"],
-    cwd, "", READINESS_TIMEOUT_MS, childEnvironment(command), provider === "codex");
+    cwd, "", READINESS_TIMEOUT_MS, childEnvironment(command), provider === "codex", [0], undefined, signal);
   if (provider === "claude") {
     let auth: Record<string, unknown>;
     try { auth = JSON.parse(status); } catch { throw new LocalProviderError(503, "Claude subscription authentication could not be verified."); }
@@ -589,7 +627,9 @@ export function openAiCompatibleConfiguration(): { url: string; model: string; k
   return { url: base.toString(), model, key };
 }
 
-async function runOpenAiCompatible(system: string, prompt: string, schema: unknown, requestLimit = 500_000): Promise<string> {
+async function runOpenAiCompatible(system: string, prompt: string, schema: unknown, requestLimit = 500_000,
+  signal?: AbortSignal,
+): Promise<string> {
   const { url, model, key } = openAiCompatibleConfiguration();
   const body = JSON.stringify({
     model, instructions: system, input: prompt, store: false, stream: false,
@@ -601,7 +641,8 @@ async function runOpenAiCompatible(system: string, prompt: string, schema: unkno
   }
   try {
     const response = await fetch(url, {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      method: "POST", redirect: "error",
+      signal: AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), ...(signal ? [signal] : [])]),
       headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       body,
     });
@@ -650,6 +691,7 @@ async function runOpenAiCompatible(system: string, prompt: string, schema: unkno
     return texts.join("");
   } catch (error) {
     if (error instanceof LocalProviderError) throw error;
+    if (signal?.aborted) throw cancelledError();
     throw new LocalProviderError(502, "The configured Responses API request failed or returned invalid JSON. Check endpoint availability and compatibility. No fallback was attempted; raw errors were not exposed.");
   }
 }
@@ -670,7 +712,9 @@ function githubCopilotToken(): string {
 
 async function withGitHubCopilotClient<T>(
   cwd: string, work: (client: GitHubCopilotClient) => Promise<T>, diagnostic?: ProviderDiagnostic,
+  signal?: AbortSignal,
 ): Promise<T> {
+  throwIfCancelled(signal);
   const token = githubCopilotToken();
   let CopilotClient: GitHubCopilotSdk["CopilotClient"];
   try {
@@ -682,13 +726,14 @@ async function withGitHubCopilotClient<T>(
   }
   const baseDirectory = join(dirname(cwd), "copilot-home");
   await fs.mkdir(baseDirectory, { mode: 0o700 });
+  throwIfCancelled(signal);
   const client = new CopilotClient({
     mode: "empty", baseDirectory, workingDirectory: cwd,
     env: childEnvironment(), gitHubToken: token, useLoggedInUser: false, logLevel: "none",
   });
   let completed = false;
   try {
-    await copilotStage("runtime startup", () => client.start(), COPILOT_START_TIMEOUT_MS, diagnostic);
+    await copilotStage("runtime startup", () => client.start(), COPILOT_START_TIMEOUT_MS, diagnostic, signal);
     const result = await work(client);
     completed = true;
     return result;
@@ -710,7 +755,9 @@ async function withGitHubCopilotClient<T>(
   }
 }
 
-async function githubCopilotModels(client: GitHubCopilotClient, diagnostic?: ProviderDiagnostic): Promise<AiAnalysisModel[]> {
+async function githubCopilotModels(client: GitHubCopilotClient, diagnostic?: ProviderDiagnostic,
+  signal?: AbortSignal,
+): Promise<AiAnalysisModel[]> {
   return copilotStage("model discovery", async () => {
     const models = new Map<string, AiAnalysisModel>();
     for (const { id, name, policy } of await client.listModels()) {
@@ -722,18 +769,19 @@ async function githubCopilotModels(client: GitHubCopilotClient, diagnostic?: Pro
       models.set(id, { id, name });
     }
     return [...models.values()];
-  }, COPILOT_MODELS_TIMEOUT_MS, diagnostic);
+  }, COPILOT_MODELS_TIMEOUT_MS, diagnostic, signal);
 }
 
 async function runGitHubCopilot(
   system: string, prompt: string, schema: unknown, cwd: string, timeoutMs: number, diagnostic?: ProviderDiagnostic, modelId?: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   if (!isRecord(schema)) {
     throw new LocalProviderError(400, "GitHub Copilot requires a JSON object response schema.");
   }
   const deadline = Date.now() + timeoutMs;
   return withGitHubCopilotClient(cwd, async client => {
-    if (modelId !== undefined && !(await githubCopilotModels(client, diagnostic)).some(model => model.id === modelId)) {
+    if (modelId !== undefined && !(await githubCopilotModels(client, diagnostic, signal)).some(model => model.id === modelId)) {
       throw new LocalProviderError(400, "The selected GitHub Copilot model is unavailable. Refresh providers and choose another model.");
     }
     const systemPrompt = `${system}\n\nThis is a tool-free structured-response request. Use only the supplied model context. Do not run commands, read or modify files, browse, call tools, or delegate work. Return the requested JSON directly; describe missing evidence without attempting to retrieve it.`;
@@ -745,12 +793,12 @@ async function runGitHubCopilot(
       workingDirectory: cwd, systemMessage: { mode: "replace", content: systemPrompt },
       onPermissionRequest: () => ({ kind: "denied-no-approval-rule-and-could-not-request-from-user" }),
       hooks: { onPreToolUse: () => ({ permissionDecision: "deny" }) },
-    }), Math.max(1, deadline - Date.now()), diagnostic);
+    }), Math.max(1, deadline - Date.now()), diagnostic, signal);
     let toolAttempted = false;
     session.on("tool.execution_start", () => { toolAttempted = true; });
     const remainingTimeout = Math.max(1, deadline - Date.now());
     const response = await copilotStage("structured request",
-      () => session.sendAndWait({ prompt, responseSchema: schema }, remainingTimeout), remainingTimeout, diagnostic);
+      () => session.sendAndWait({ prompt, responseSchema: schema }, remainingTimeout), remainingTimeout, diagnostic, signal);
     if (toolAttempted) {
       throw new LocalProviderError(502, "GitHub Copilot attempted a tool action. The response was discarded; no fallback was attempted.");
     }
@@ -762,7 +810,7 @@ async function runGitHubCopilot(
       throw new LocalProviderError(502, "The GitHub Copilot response exceeded its output limit.");
     }
     return content;
-  }, diagnostic);
+  }, diagnostic, signal);
 }
 
 export async function localProviderStatus(
@@ -823,21 +871,23 @@ export async function localProviderStatus(
 export async function runLocalProvider(
   provider: Exclude<AiProviderId, "azure">, system: string, prompt: string, schema: unknown,
   diagnostic?: ProviderDiagnostic, modelId?: string, compatibleRequestLimit?: number,
+  signal?: AbortSignal,
 ): Promise<string> {
+  if (signal?.aborted) throw cancelledError();
   if (active) throw new LocalProviderError(429, "A local AI request is already running. Try again after it finishes.");
   active = true;
   const deadline = Date.now() + REQUEST_TIMEOUT_MS;
   try {
-    if (provider === "openai-compatible") return await runOpenAiCompatible(system, prompt, schema, compatibleRequestLimit);
+    if (provider === "openai-compatible") return await runOpenAiCompatible(system, prompt, schema, compatibleRequestLimit, signal);
     if (provider === "githubcopilot") {
       return await withWorkspace(cwd => runGitHubCopilot(system, prompt, schema, cwd,
-        Math.max(1, deadline - Date.now()), diagnostic, modelId));
+        Math.max(1, deadline - Date.now()), diagnostic, modelId, signal));
     }
     return await withWorkspace(async cwd => {
       diagnostic?.("request", `provider=${provider}; starting isolated readiness`);
       const command = await prepare(provider, cwd, diagnostic ? (stage, message) => {
         if (stage === "features" || stage === "capabilities" || stage === "authentication") diagnostic(stage, message);
-      } : undefined);
+      } : undefined, signal);
       diagnostic?.("request", `readiness passed; schema bytes=${Buffer.byteLength(JSON.stringify(schema))}; prompt bytes=${Buffer.byteLength(prompt)}`);
       const schemaText = JSON.stringify(schema);
       const instructions = join(cwd, "instructions.txt");
@@ -854,7 +904,7 @@ export async function runLocalProvider(
         }
         diagnostic?.("inference", "Claude structured request started");
         const text = await runProcess(command, args, cwd, prompt,
-          Math.max(1, deadline - Date.now()), childEnvironment(command), false, [0], diagnostic);
+          Math.max(1, deadline - Date.now()), childEnvironment(command), false, [0], diagnostic, signal);
         const response = JSON.parse(text);
         if (response.is_error || response.subtype !== "success" ||
             !response.structured_output || typeof response.structured_output !== "object") {
@@ -874,7 +924,7 @@ export async function runLocalProvider(
         "-c", `model_instructions_file=${JSON.stringify(instructions)}`,
         "--json", "--output-last-message", outputFile,
         "--output-schema", schemaFile, "-",
-      ], cwd, prompt, Math.max(1, deadline - Date.now()), childEnvironment(command), false, [0], diagnostic);
+      ], cwd, prompt, Math.max(1, deadline - Date.now()), childEnvironment(command), false, [0], diagnostic, signal);
       diagnostic?.("inference", `Codex process completed; event bytes=${Buffer.byteLength(events)}`);
       verifyCodexEvents(events, diagnostic);
       const output = await fs.readFile(outputFile, "utf8");
@@ -884,5 +934,8 @@ export async function runLocalProvider(
       diagnostic?.("response", `completed output bytes=${Buffer.byteLength(output)}`);
       return output;
     });
+  } catch (error) {
+    throwIfCancelled(signal);
+    throw error;
   } finally { active = false; }
 }

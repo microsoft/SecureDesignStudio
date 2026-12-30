@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DesignTurn } from "../../shared/designContract";
-import { COPILOT_DESIGN_MODEL_IDS, COPILOT_STRUCTURED_OUTPUT_HINT } from "../../shared/aiProviders";
+import { aiRequestTimeout, COPILOT_DESIGN_MODEL_IDS, COPILOT_STRUCTURED_OUTPUT_HINT } from "../../shared/aiProviders";
 import {
   DESIGN_DOCUMENT_EXTENSIONS, MAX_DESIGN_DOCUMENTS, MAX_SOURCE_DIAGRAM_CHARS,
   isDiagramSourceName, type DesignDocument,
@@ -233,7 +233,7 @@ export function DesignWizard({ modelChoice, inspectorClosed, onModelChange, onAn
     setBusy(true);
     setError(null);
     setStatus("Designing your model…");
-    const timer = window.setTimeout(() => controller.abort(), 180_000);
+    const timer = window.setTimeout(() => controller.abort(), aiRequestTimeout(aiProvider.provider, 180_000, 2));
     try {
       const history = messages.slice(-12).map(({ role, text }) => ({ role, text }));
       // Required in-use guidance is checked before any call; large libraries plan
@@ -353,7 +353,7 @@ export function DesignWizard({ modelChoice, inspectorClosed, onModelChange, onAn
     setBusy(true);
     setError(null);
     setStatus("Reading your documents and drafting a Mermaid diagram. This usually takes under a minute…");
-    const timer = window.setTimeout(() => controller.abort(), 180_000);
+    const timer = window.setTimeout(() => controller.abort(), aiRequestTimeout(aiProvider.provider, 180_000));
     try {
       const draft = await draftDiagramFromDocuments({
         question: question.trim() || "Draft a data-flow diagram of the system these documents describe.",

@@ -69,6 +69,9 @@ export function localAiVitePlugin({ cliOnly = true, diagramDraft = null } = {}) 
           return;
         }
 
+        // A stopped or closed browser request must not keep the provider running.
+        const disconnected = new AbortController();
+        response.once("close", () => { if (!response.writableEnded) disconnected.abort(); });
         try {
           let body;
           if (request.method === "POST") {
@@ -102,6 +105,7 @@ export function localAiVitePlugin({ cliOnly = true, diagramDraft = null } = {}) 
             method: request.method,
             headers: request.headers,
             body,
+            signal: disconnected.signal,
           });
           const result = context.res;
           if (!result || typeof result.status !== "number") {

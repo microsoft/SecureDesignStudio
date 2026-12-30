@@ -5,6 +5,7 @@ import { referencedCatalogDefinitions } from "../catalogDefinitions";
 import { buildDfdReviewContext } from "../dfdReviewContext";
 import { formatGuidanceReferences } from "../aiDesignGuidance";
 import { assertAiRequestBudget } from "../../shared/aiDesignGuidance";
+import { aiRequestTimeout } from "../../shared/aiProviders";
 import {
   askDesignAssistant,
   askDeveloperHandoff,
@@ -262,7 +263,7 @@ export function DesignAssistantPanel({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    const timer = window.setTimeout(() => controller.abort(), 100_000);
+    const timer = window.setTimeout(() => controller.abort(), aiRequestTimeout(aiProvider.provider, 100_000));
     try {
       const response: AssistantResponse = await askDesignAssistant(
         { mode: requestMode, question: trimmed, context: extraContext ? { ...context, ...extraContext } : context,
@@ -391,7 +392,7 @@ export function DesignAssistantPanel({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    const timer = window.setTimeout(() => controller.abort(), 180_000);
+    const timer = window.setTimeout(() => controller.abort(), aiRequestTimeout(aiProvider.provider, 180_000));
     try {
       const result = await askDeveloperHandoff({
         question: "Produce implementation security requirements for developers and coding agents building this scenario.",
