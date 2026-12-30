@@ -411,10 +411,11 @@ No inference is made merely by launching or refreshing readiness.
 `-VerifyEndpoint` is an explicit Azure-only inference probe and can incur usage.
 Stopping or closing a browser request prevents its result from being applied.
 It also makes the local bridge stop its own CLI process, Copilot session or
-endpoint request, so the next request is not blocked. Work the provider has
-already done can still count against your allowance. A request that keeps running
-ends at the bridge's 240-second timeout. Only one local inference runs at a
-time.
+endpoint request, including during readiness checks and runtime startup.
+The next request can run once the stopped request's cleanup completes. Work the
+provider has already done can still count against your allowance. A request that
+keeps running ends at the bridge's 240-second timeout. Only one local inference
+runs at a time.
 
 Nothing on this page is needed for ordinary modeling. Analysis, diagrams,
 scenarios, and saving all work with `Start-SecureDesignStudio.ps1`, which needs

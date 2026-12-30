@@ -25,6 +25,10 @@ export class LocalProviderError extends Error {
 // The browser is gone, so this status only reaches diagnostics.
 const cancelledError = () => new LocalProviderError(499, "The local AI request was cancelled. No changes were applied.");
 
+function throwIfCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) throw cancelledError();
+}
+
 const CODEX_ALLOWED_ITEMS = new Set(["agent_message", "reasoning", "todo_list"]);
 const CODEX_TOOL_ITEMS = new Set(["command_execution", "file_change", "mcp_tool_call", "collab_tool_call", "web_search"]);
 const CODEX_EVENT_TYPES = new Set(["thread.started", "turn.started", "turn.completed",
@@ -207,22 +211,25 @@ async function copilotStage<T>(
   stage: string, operation: () => Promise<T>, timeoutMs: number, diagnostic?: ProviderDiagnostic,
   signal?: AbortSignal,
 ): Promise<T> {
-  if (signal?.aborted) throw cancelledError();
+  throwIfCancelled(signal);
   let cancel: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutMessage = `GitHub Copilot ${stage} timed out.`;
   diagnostic?.("githubcopilot", `${stage} started`);
   try {
     return await Promise.race([
-      operation(),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => reject(new LocalProviderError(504, timeoutMessage)), timeoutMs);
         cancel = () => reject(cancelledError());
         signal?.addEventListener("abort", cancel, { once: true });
       }),
+      Promise.resolve().then(() => {
+        throwIfCancelled(signal);
+        return operation();
+      }),
     ]);
   } catch (error) {
-    const failure = error instanceof LocalProviderError ? error :
+    const failure = signal?.aborted ? cancelledError() : error instanceof LocalProviderError ? error :
       isRecord(error) && typeof error.message === "string" && /^Timeout after \d+ms waiting for /.test(error.message)
         ? new LocalProviderError(504, timeoutMessage)
         : new LocalProviderError(502, `GitHub Copilot ${stage} failed. ${copilotFailureHint(error)} No fallback was attempted.`);
@@ -406,7 +413,8 @@ export function runProcess(
         "The local AI CLI failed. Check its subscription sign-in and usage limits; no provider fallback was attempted."));
       else resolveOutput(output);
     });
-    child.stdin.end(input);
+    if (signal?.aborted) cancel();
+    else child.stdin.end(input);
   });
 }
 
@@ -425,7 +433,7 @@ async function withWorkspace<T>(work: (cwd: string) => Promise<T>): Promise<T> {
   }
 }
 
-async function rejectManagedConfiguration(provider: "claude" | "codex", cwd: string): Promise<void> {
+async function rejectManagedConfiguration(provider: "claude" | "codex", cwd: string, signal?: AbortSignal): Promise<void> {
   // Policy takes precedence over CLI options. Do not bypass it or claim
   // isolation when host-managed hooks/providers could override this adapter.
   const paths = process.platform === "win32"
@@ -440,12 +448,15 @@ async function rejectManagedConfiguration(provider: "claude" | "codex", cwd: str
         .concat("/Library/Managed Preferences/com.anthropic.claudecode.plist")
       : ["/etc/codex/requirements.toml", "/etc/codex/managed_config.toml"];
   for (const path of paths) {
+    throwIfCancelled(signal);
     try {
       await fs.stat(path);
     } catch (error) {
+      throwIfCancelled(signal);
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw new LocalProviderError(503, "Cannot verify local CLI managed-configuration isolation.");
     }
+    throwIfCancelled(signal);
     throw new LocalProviderError(503, "Host-managed CLI configuration requires a separate isolation review. Use Azure instead.");
   }
   if (provider === "claude" && process.platform === "win32") {
@@ -479,8 +490,9 @@ try {
     let status: string;
     try {
       status = await runProcess(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", probe],
-        cwd, "", REGISTRY_TIMEOUT_MS);
+        cwd, "", REGISTRY_TIMEOUT_MS, childEnvironment(powershell), false, [0], undefined, signal);
     } catch {
+      throwIfCancelled(signal);
       throw new LocalProviderError(503, "Claude registry policy cannot be verified. A separate isolation review is required.");
     }
     if (status !== "absent") {
@@ -489,13 +501,18 @@ try {
   }
 }
 
-async function prepare(provider: "claude" | "codex", cwd: string, diagnostic?: ProviderDiagnostic): Promise<string> {
+async function prepare(provider: "claude" | "codex", cwd: string, diagnostic?: ProviderDiagnostic,
+  signal?: AbortSignal,
+): Promise<string> {
+  throwIfCancelled(signal);
   diagnostic?.("policy", "Checking managed configuration without inference.");
-  await rejectManagedConfiguration(provider, cwd);
+  await rejectManagedConfiguration(provider, cwd, signal);
   diagnostic?.("executable", "Resolving a native executable without running shell wrappers.");
   const command = await resolveLocalExecutable(provider, diagnostic);
+  throwIfCancelled(signal);
   diagnostic?.("capabilities", "Checking required isolation flags.");
-  const help = await runProcess(command, provider === "codex" ? ["exec", "--help"] : ["--help"], cwd, "", READINESS_TIMEOUT_MS);
+  const help = await runProcess(command, provider === "codex" ? ["exec", "--help"] : ["--help"], cwd, "",
+    READINESS_TIMEOUT_MS, childEnvironment(command), false, [0], undefined, signal);
   // Use the advertised prompt option, not the hidden --system-prompt-file.
   const required = provider === "claude"
     ? ["--restricted", "--safe-mode", "--json-schema", "--no-session-persistence", "--system-prompt", "--tools", "--setting-sources"]
@@ -509,10 +526,12 @@ async function prepare(provider: "claude" | "codex", cwd: string, diagnostic?: P
   if (provider === "codex") {
     if (diagnostic) {
       try {
-        const version = await runProcess(command, ["--version"], cwd, "", READINESS_TIMEOUT_MS);
+        const version = await runProcess(command, ["--version"], cwd, "", READINESS_TIMEOUT_MS,
+          childEnvironment(command), false, [0], undefined, signal);
         const semver = /\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?\b/.exec(version)?.[0];
         diagnostic("features", `Codex CLI version: ${semver ?? "unrecognized"}.`);
       } catch {
+        throwIfCancelled(signal);
         diagnostic("features", "Codex CLI version: unavailable.");
       }
     }
@@ -527,8 +546,10 @@ async function prepare(provider: "claude" | "codex", cwd: string, diagnostic?: P
     // toggles, including host policy precedence, before advertising readiness.
     let features: string;
     try {
-      features = await runProcess(command, [...toggles, "features", "list"], cwd, "", READINESS_TIMEOUT_MS);
+      features = await runProcess(command, [...toggles, "features", "list"], cwd, "", READINESS_TIMEOUT_MS,
+        childEnvironment(command), false, [0], undefined, signal);
     } catch {
+      throwIfCancelled(signal);
       throw new LocalProviderError(503, "The installed Codex CLI does not recognize the required isolation features. Update it before selecting this provider.");
     }
     const observed = parseCodexFeatures(features);
@@ -557,7 +578,7 @@ async function prepare(provider: "claude" | "codex", cwd: string, diagnostic?: P
     // does not run inference/tools; the actual exec ignores config separately.
     : ["-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
       "-c", 'cli_auth_credentials_store="file"', "login", "status"],
-    cwd, "", READINESS_TIMEOUT_MS, childEnvironment(command), provider === "codex");
+    cwd, "", READINESS_TIMEOUT_MS, childEnvironment(command), provider === "codex", [0], undefined, signal);
   if (provider === "claude") {
     let auth: Record<string, unknown>;
     try { auth = JSON.parse(status); } catch { throw new LocalProviderError(503, "Claude subscription authentication could not be verified."); }
@@ -691,7 +712,9 @@ function githubCopilotToken(): string {
 
 async function withGitHubCopilotClient<T>(
   cwd: string, work: (client: GitHubCopilotClient) => Promise<T>, diagnostic?: ProviderDiagnostic,
+  signal?: AbortSignal,
 ): Promise<T> {
+  throwIfCancelled(signal);
   const token = githubCopilotToken();
   let CopilotClient: GitHubCopilotSdk["CopilotClient"];
   try {
@@ -703,13 +726,14 @@ async function withGitHubCopilotClient<T>(
   }
   const baseDirectory = join(dirname(cwd), "copilot-home");
   await fs.mkdir(baseDirectory, { mode: 0o700 });
+  throwIfCancelled(signal);
   const client = new CopilotClient({
     mode: "empty", baseDirectory, workingDirectory: cwd,
     env: childEnvironment(), gitHubToken: token, useLoggedInUser: false, logLevel: "none",
   });
   let completed = false;
   try {
-    await copilotStage("runtime startup", () => client.start(), COPILOT_START_TIMEOUT_MS, diagnostic);
+    await copilotStage("runtime startup", () => client.start(), COPILOT_START_TIMEOUT_MS, diagnostic, signal);
     const result = await work(client);
     completed = true;
     return result;
@@ -731,7 +755,9 @@ async function withGitHubCopilotClient<T>(
   }
 }
 
-async function githubCopilotModels(client: GitHubCopilotClient, diagnostic?: ProviderDiagnostic): Promise<AiAnalysisModel[]> {
+async function githubCopilotModels(client: GitHubCopilotClient, diagnostic?: ProviderDiagnostic,
+  signal?: AbortSignal,
+): Promise<AiAnalysisModel[]> {
   return copilotStage("model discovery", async () => {
     const models = new Map<string, AiAnalysisModel>();
     for (const { id, name, policy } of await client.listModels()) {
@@ -743,7 +769,7 @@ async function githubCopilotModels(client: GitHubCopilotClient, diagnostic?: Pro
       models.set(id, { id, name });
     }
     return [...models.values()];
-  }, COPILOT_MODELS_TIMEOUT_MS, diagnostic);
+  }, COPILOT_MODELS_TIMEOUT_MS, diagnostic, signal);
 }
 
 async function runGitHubCopilot(
@@ -755,7 +781,7 @@ async function runGitHubCopilot(
   }
   const deadline = Date.now() + timeoutMs;
   return withGitHubCopilotClient(cwd, async client => {
-    if (modelId !== undefined && !(await githubCopilotModels(client, diagnostic)).some(model => model.id === modelId)) {
+    if (modelId !== undefined && !(await githubCopilotModels(client, diagnostic, signal)).some(model => model.id === modelId)) {
       throw new LocalProviderError(400, "The selected GitHub Copilot model is unavailable. Refresh providers and choose another model.");
     }
     const systemPrompt = `${system}\n\nThis is a tool-free structured-response request. Use only the supplied model context. Do not run commands, read or modify files, browse, call tools, or delegate work. Return the requested JSON directly; describe missing evidence without attempting to retrieve it.`;
@@ -784,7 +810,7 @@ async function runGitHubCopilot(
       throw new LocalProviderError(502, "The GitHub Copilot response exceeded its output limit.");
     }
     return content;
-  }, diagnostic);
+  }, diagnostic, signal);
 }
 
 export async function localProviderStatus(
@@ -861,7 +887,7 @@ export async function runLocalProvider(
       diagnostic?.("request", `provider=${provider}; starting isolated readiness`);
       const command = await prepare(provider, cwd, diagnostic ? (stage, message) => {
         if (stage === "features" || stage === "capabilities" || stage === "authentication") diagnostic(stage, message);
-      } : undefined);
+      } : undefined, signal);
       diagnostic?.("request", `readiness passed; schema bytes=${Buffer.byteLength(JSON.stringify(schema))}; prompt bytes=${Buffer.byteLength(prompt)}`);
       const schemaText = JSON.stringify(schema);
       const instructions = join(cwd, "instructions.txt");
@@ -908,5 +934,8 @@ export async function runLocalProvider(
       diagnostic?.("response", `completed output bytes=${Buffer.byteLength(output)}`);
       return output;
     });
+  } catch (error) {
+    throwIfCancelled(signal);
+    throw error;
   } finally { active = false; }
 }

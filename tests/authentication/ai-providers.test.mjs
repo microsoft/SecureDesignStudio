@@ -62,11 +62,17 @@ function harness(env = {}, options = {}) {
     child.stdout = new PassThrough();
     child.stderr = new PassThrough();
     child.stdin = new PassThrough();
-    child.kill = () => { killed++; queueMicrotask(() => child.emit("close", null)); return true; };
+    child.kill = () => {
+      killed++;
+      if (options.processCloseWait) void options.processCloseWait.then(() => child.emit("close", null));
+      else queueMicrotask(() => child.emit("close", null));
+      return true;
+    };
     const call = { command, args, config, input: "" };
     calls.push(call);
     child.stdin.on("data", data => { call.input += data.toString(); });
     child.stdin.on("finish", () => queueMicrotask(() => {
+      if (options.hangArgs?.some(arg => args.includes(arg))) return;
       if (options.hang && (args.includes("-p") || args.includes("--output-last-message"))) return;
       let stdout, stderr = "";
       if (command.endsWith("powershell.exe")) {
@@ -127,8 +133,16 @@ function harness(env = {}, options = {}) {
   };
   class FakeCopilotClient {
     constructor(config) { this.config = config; copilotClients.push(this); }
-    async start() { this.started = true; if (options.copilotStartError) throw options.copilotStartError; }
-    async stop() { this.stopped = true; return options.copilotStopErrors ?? []; }
+    async start() {
+      this.started = true;
+      if (options.copilotStartHang) return new Promise(() => {});
+      if (options.copilotStartError) throw options.copilotStartError;
+    }
+    async stop() {
+      this.stopped = true;
+      if (options.copilotStopWait) await options.copilotStopWait;
+      return options.copilotStopErrors ?? [];
+    }
     async forceStop() { this.forceStopped = true; }
     async getAuthStatus() {
       if (options.copilotAuthError) throw options.copilotAuthError;
@@ -136,10 +150,13 @@ function harness(env = {}, options = {}) {
     }
     async listModels() {
       this.listedModels = true;
+      if (options.copilotModelsHang) return new Promise(() => {});
       if (options.copilotModelsError) throw options.copilotModelsError;
       return options.copilotModels ?? [];
     }
     async createSession(config) {
+      this.creatingSession = true;
+      if (options.copilotSessionHang) return new Promise(() => {});
       if (options.copilotSessionError) throw options.copilotSessionError;
       const handlers = new Map();
       const session = {
@@ -1532,6 +1549,101 @@ test("providers: an already disconnected request starts no inference", async () 
   const response = await h.invoke({ mode: "chat", question: "Synthetic", context: {} }, { signal: AbortSignal.abort() });
   assert.equal(response.status, 499);
   assert.equal(h.calls.length, 0);
+});
+
+test("providers: cancellation stops readiness subprocesses without masking it as a policy or authentication failure", async () => {
+  const body = { mode: "chat", question: "Synthetic", context: {} };
+  for (const [provider, options, started] of [
+    ["claude", { registryHang: true }, h => h.calls.some(call => call.command.endsWith("powershell.exe"))],
+    ...["claude", "codex"].flatMap(provider => (provider === "claude" ? ["--help", "status"] : ["--help", "--version", "list", "status"])
+      .map(arg => [provider, { hangArgs: [arg] }, h => h.calls.some(call => call.args.includes(arg))])),
+  ]) {
+    const h = harness({ SDS_LOCAL_AI: "1", SDS_AI_PROVIDER: provider, SDS_AI_DEBUG: "1" }, options);
+    const controller = new AbortController();
+    const pending = h.invoke(body, { signal: controller.signal });
+    const deadline = Date.now() + 2_000;
+    while (!started(h)) {
+      assert.ok(Date.now() < deadline, `${provider}: readiness started`);
+      await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    controller.abort();
+    const cancelled = await pending;
+    assert.equal(cancelled.status, 499, `${provider}: ${JSON.stringify(options)}`);
+    assert.equal(h.killed, 1, `${provider}: the owned readiness process was stopped`);
+    assert.equal(h.calls.some(call => call.args.includes("-p") || call.args.includes("--output-last-message")), false,
+      `${provider}: cancellation must not start inference`);
+    delete options.registryHang;
+    delete options.hangArgs;
+    assert.equal((await h.invoke(body)).status, 200, `${provider}: the next request can run`);
+  }
+});
+
+test("providers: cancellation stops Copilot startup and discovery before inference and retains the slot through cleanup", async () => {
+  const body = { mode: "chat", question: "Synthetic", context: {}, modelId: "synthetic" };
+  for (const [hang, stage] of [
+    ["copilotStartHang", "started"],
+    ["copilotModelsHang", "listedModels"],
+    ["copilotSessionHang", "creatingSession"],
+  ]) {
+    let releaseCleanup;
+    const options = {
+      [hang]: true,
+      copilotModels: [{ id: "synthetic", name: "Synthetic" }],
+      copilotStopWait: new Promise(resolve => { releaseCleanup = resolve; }),
+    };
+    const h = harness({ SDS_LOCAL_AI: "1", SDS_AI_PROVIDER: "githubcopilot", SDS_GITHUB_TOKEN: "ghu_synthetic" }, options);
+    const controller = new AbortController();
+    const pending = h.invoke(body, { signal: controller.signal });
+    const deadline = Date.now() + 2_000;
+    try {
+      while (!h.copilotClients[0]?.[stage]) {
+        assert.ok(Date.now() < deadline, `${stage}: started`);
+        await new Promise(resolve => setTimeout(resolve, 1));
+      }
+      controller.abort();
+      while (!h.copilotClients[0].stopped) {
+        assert.ok(Date.now() < deadline, `${stage}: cancellation starts cleanup`);
+        await new Promise(resolve => setTimeout(resolve, 1));
+      }
+      assert.equal((await h.invoke(body)).status, 429, `${stage}: cleanup still owns the request slot`);
+    } finally {
+      controller.abort();
+      releaseCleanup();
+    }
+    assert.equal((await pending).status, 499, `${stage}: preserve cancellation`);
+    assert.equal(h.copilotSessions.length, 0, `${stage}: no inference was started`);
+    assert.ok(h.removed.length > 0, `${stage}: workspace cleanup completed`);
+    delete options[hang];
+    delete options.copilotStopWait;
+    assert.equal((await h.invoke(body)).status, 200, `${stage}: the next request can run`);
+  }
+});
+
+test("providers: cancelled readiness retains the request slot until its process exits", async () => {
+  let releaseProcess;
+  const options = { registryHang: true, processCloseWait: new Promise(resolve => { releaseProcess = resolve; }) };
+  const h = harness({ SDS_LOCAL_AI: "1", SDS_AI_PROVIDER: "claude" }, options);
+  const body = { mode: "chat", question: "Synthetic", context: {} };
+  const controller = new AbortController();
+  const pending = h.invoke(body, { signal: controller.signal });
+  const deadline = Date.now() + 2_000;
+  try {
+    while (!h.calls.some(call => call.command.endsWith("powershell.exe"))) {
+      assert.ok(Date.now() < deadline, "Readiness started");
+      await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    controller.abort();
+    assert.equal(h.killed, 1);
+    assert.equal((await h.invoke(body)).status, 429, "The process has not exited yet");
+    assert.equal(h.removed.length, 0, "Do not remove the workspace while its process is alive");
+  } finally {
+    controller.abort();
+    releaseProcess();
+  }
+  assert.equal((await pending).status, 499);
+  delete options.registryHang;
+  delete options.processCloseWait;
+  assert.equal((await h.invoke(body)).status, 200);
 });
 
 test("providers: browser timers outlast the local bridge and keep hosted limits", () => {
